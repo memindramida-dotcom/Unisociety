@@ -61,6 +61,8 @@ service cloud.firestore {
           'ownerId',
           'displayName',
           'roleTitle',
+          'bio',
+          'intro',
           'followerSummary',
           'kycStatus',
           'avatarUrl',
@@ -78,6 +80,8 @@ service cloud.firestore {
         data.displayName.size() <= 120 &&
         data.roleTitle is string &&
         data.roleTitle.size() <= 160 &&
+        (!('bio' in data) || (data.bio is string && data.bio.size() <= 200)) &&
+        (!('intro' in data) || (data.intro is map && data.intro.keys().size() <= 15)) &&
         data.followerSummary is string &&
         data.followerSummary.size() <= 120 &&
         data.kycStatus in ['verified', 'pending', 'unverified'] &&
@@ -106,6 +110,7 @@ service cloud.firestore {
           'createdAtMs',
           'archivedAtMs',
           'trashedAtMs',
+          'deletedAtMs',
           'payload',
           'createdAt',
           'updatedAt'
@@ -116,11 +121,12 @@ service cloud.firestore {
         data.postId is string &&
         data.postId == postId &&
         isValidId(data.postId) &&
-        data.status in ['active', 'archived', 'trashed'] &&
+        data.status in ['active', 'archived', 'trashed', 'deleted'] &&
         data.createdAtMs is number &&
         data.createdAtMs > 0 &&
         (!('archivedAtMs' in data) || (data.archivedAtMs is number && data.archivedAtMs >= 0)) &&
         (!('trashedAtMs' in data) || (data.trashedAtMs is number && data.trashedAtMs >= 0)) &&
+        (!('deletedAtMs' in data) || (data.deletedAtMs is number && data.deletedAtMs >= 0)) &&
         data.payload is map &&
         data.payload.keys().size() <= 45 &&
         data.createdAt is timestamp &&
@@ -387,6 +393,8 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName',
             'roleTitle',
+            'bio',
+            'intro',
             'followerSummary',
             'avatarUrl',
             'coverUrl',
@@ -426,8 +434,8 @@ service cloud.firestore {
           (
             // Action: Edit post content, comments, reactions, privacy, or audio/media framing
             incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt']) ||
-            // Action: Archive, Trash, or Restore post lifecycle state
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'archivedAtMs', 'trashedAtMs', 'payload', 'updatedAt'])
+            // Action: Archive, Trash, Tombstone Delete, or Restore post lifecycle state
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'archivedAtMs', 'trashedAtMs', 'deletedAtMs', 'payload', 'updatedAt'])
           );
 
         allow delete: if isOwner(userId) &&
@@ -633,6 +641,7 @@ service cloud.firestore {
           'visibility',
           'displayName',
           'roleTitle',
+          'bio',
           'avatarUrl',
           'piUsername',
           'piVerified',
@@ -650,6 +659,7 @@ service cloud.firestore {
         data.displayName.size() <= 120 &&
         data.roleTitle is string &&
         data.roleTitle.size() <= 160 &&
+        (!('bio' in data) || (data.bio is string && data.bio.size() <= 200)) &&
         (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 450000)) &&
         (!('piUsername' in data) || (data.piUsername is string && data.piUsername.size() <= 64)) &&
         data.piVerified is bool &&
@@ -675,6 +685,8 @@ service cloud.firestore {
           'postId',
           'ownerId',
           'visibility',
+          'status',
+          'deletedAt',
           'createdAtMs',
           'likesCount',
           'commentsCount',
@@ -688,6 +700,8 @@ service cloud.firestore {
         data.ownerId is string &&
         isValidId(data.ownerId) &&
         data.visibility == 'public' &&
+        (!('status' in data) || data.status in ['active', 'deleted']) &&
+        (!('deletedAt' in data) || (data.deletedAt is number && data.deletedAt >= 1600000000000 && data.deletedAt <= 4102444800000)) &&
         data.createdAtMs is number &&
         data.createdAtMs >= 1600000000000 &&
         data.createdAtMs <= 4102444800000 &&
@@ -842,6 +856,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'displayName',
           'roleTitle',
+          'bio',
           'avatarUrl',
           'piUsername',
           'piVerified',
@@ -864,6 +879,7 @@ service cloud.firestore {
         isValidId(postId) &&
         incoming().ownerId == request.auth.uid &&
         isValidGlobalPost(incoming(), postId) &&
+        (!('status' in incoming()) || incoming().status == 'active') &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
@@ -875,9 +891,13 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().createdAtMs == existing().createdAtMs &&
         incoming().updatedAt == request.time &&
+        // Terminal tombstone lock: once tombstoned ('deleted'), post cannot be modified or resurrected
+        (!('status' in existing()) || existing().status != 'deleted') &&
         (
           (
+            // Owner action: Edit active post content or engagement
             existing().ownerId == request.auth.uid &&
+            (!('status' in incoming()) || incoming().status == 'active') &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'payload',
               'likesCount',
@@ -886,6 +906,20 @@ service cloud.firestore {
             ])
           ) ||
           (
+            // Owner action: Tombstone Deletion broadcast to peer devices
+            existing().ownerId == request.auth.uid &&
+            incoming().status == 'deleted' &&
+            'deletedAt' in incoming() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'deletedAt',
+              'payload',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            // Peer action: Update engagement counters on active post
+            (!('status' in incoming()) || incoming().status == 'active') &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'likesCount',
               'commentsCount',
@@ -988,6 +1022,83 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser() &&
         isValidId(clipId) &&
+        existing().ownerId == request.auth.uid;
+    }
+
+    // =========================================================================
+    // Collection 14: /networkNodes/{nodeId} (Zero-PII Mesh Node Heartbeats)
+    // =========================================================================
+    function isValidNetworkNode(data, nodeId) {
+      return data.keys().hasAll([
+          'nodeId',
+          'ownerId',
+          'visibility',
+          'status',
+          'deviceType',
+          'cacheMB',
+          'timestamp',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'nodeId',
+          'ownerId',
+          'visibility',
+          'status',
+          'deviceType',
+          'cacheMB',
+          'timestamp',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.nodeId is string &&
+        data.nodeId == nodeId &&
+        isValidId(data.nodeId) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.ownerId) &&
+        data.visibility == 'public' &&
+        data.status in ['active', 'idle'] &&
+        data.deviceType in ['mobile_pwa', 'desktop_relay', 'tablet_pwa'] &&
+        data.cacheMB is number &&
+        data.cacheMB >= 0 &&
+        data.cacheMB <= 1048576 &&
+        data.timestamp is number &&
+        data.timestamp >= 1600000000000 &&
+        data.timestamp <= 4102444800000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /networkNodes/{nodeId} {
+      allow get: if isValidId(nodeId) && existing().visibility == 'public';
+      allow list: if existing().visibility == 'public';
+
+      allow create: if isVerifiedUser() &&
+        isValidId(nodeId) &&
+        isValidNetworkNode(incoming(), nodeId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(nodeId) &&
+        existing().ownerId == request.auth.uid &&
+        isValidNetworkNode(incoming(), nodeId) &&
+        incoming().nodeId == existing().nodeId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().visibility == existing().visibility &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'deviceType',
+          'cacheMB',
+          'timestamp',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(nodeId) &&
         existing().ownerId == request.auth.uid;
     }
   }

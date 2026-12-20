@@ -19,7 +19,8 @@ import type {
   PopSocialRouteId,
   UserIdentity,
 } from '../../types/popsocial';
-import { CreatorAvatar, GoldSparkleMark, VerifiedKycBadge } from '../icons/PopSocialEmblems';
+import { CreatorAvatar, VerifiedKycBadge } from '../icons/PopSocialEmblems';
+import { UniSocietyLogoMark } from '../home/HomeEmblems';
 import { useAccessibility } from '../../context/AccessibilityContext';
 import { useAppLanguage } from '../../context/AppLanguageContext';
 import { AccountSyncControl } from '../common/AccountSyncControl';
@@ -91,8 +92,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           }}
           className="flex items-center gap-2.5 text-left w-full group cursor-pointer"
         >
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#145F42] to-[#093523] border border-[#D4AF37]/75 flex items-center justify-center shadow-sm shrink-0">
-            <GoldSparkleMark className="w-6 h-6" />
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#145F42] to-[#093523] border border-[#D4AF37]/75 flex items-center justify-center shadow-sm shrink-0 p-1">
+            <UniSocietyLogoMark className="w-full h-full" />
           </div>
           <div className="min-w-0">
             <p className="font-[var(--font-display)] text-base font-bold tracking-wide text-[#0E4D34] leading-none group-hover:underline">

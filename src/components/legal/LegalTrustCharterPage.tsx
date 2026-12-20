@@ -19,6 +19,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { UniSocietyLogoMark } from '../home/HomeEmblems';
 import {
   computeCharterContentHash,
   getPinkTikkyCharterSummaryScript,
@@ -422,6 +423,9 @@ export const LegalTrustCharterPage: React.FC<LegalTrustCharterPageProps> = ({
             className="min-h-[42px] inline-flex items-center gap-2.5 text-[#0E4D34] hover:text-[#145F42] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <ArrowLeft className="w-4.5 h-4.5 text-[#B98D26]" aria-hidden="true" />
+            <span className="w-7 h-7 rounded-lg bg-[#0E4D34] border border-[#D4AF37]/70 flex items-center justify-center p-0.5 shrink-0">
+              <UniSocietyLogoMark className="w-full h-full" />
+            </span>
             <span className="font-[var(--font-display)] text-base sm:text-lg font-bold tracking-wide">
               UniSociety
             </span>

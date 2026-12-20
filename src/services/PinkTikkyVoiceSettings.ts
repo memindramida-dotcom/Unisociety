@@ -639,6 +639,61 @@ export function usePinkTikkyVoiceSettings(): PinkTikkyVoiceSettingsState {
 }
 
 let cachedLoadedVoices: SpeechSynthesisVoice[] = [];
+let mobileSpeechUnlocked = false;
+let voicesWarmupBound = false;
+
+/**
+ * Pre-warms browser speechSynthesis voices list immediately so neural female voices
+ * (Premwadee, Kanya, Pattara, Google ภาษาไทย, Aria, Samantha) are already hydrated before first tap.
+ */
+function bindVoiceWarmup(): void {
+  if (voicesWarmupBound || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  voicesWarmupBound = true;
+  const synth = window.speechSynthesis;
+  const load = () => {
+    try {
+      const list = synth.getVoices();
+      if (list && list.length > 0) {
+        cachedLoadedVoices = list;
+      }
+    } catch {
+      // Ignore browser quirks
+    }
+  };
+  load();
+  try {
+    synth.addEventListener?.('voiceschanged', load);
+  } catch {
+    // Older WebViews
+  }
+}
+
+bindVoiceWarmup();
+
+/**
+ * Mobile Autoplay Unlock (iOS Safari / Android Chrome / Pi Browser):
+ * Must be called inside a user click/touch gesture. Calls resume() and speaks a silent
+ * 0-volume warmup utterance once so subsequent async female TTS playback is never blocked.
+ */
+export function unlockMobileSpeechAutoplay(): void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  bindVoiceWarmup();
+  const synth = window.speechSynthesis;
+  try {
+    if (synth.paused) {
+      synth.resume();
+    }
+    if (!mobileSpeechUnlocked && !synth.speaking && !synth.pending) {
+      const warmup = new SpeechSynthesisUtterance('');
+      warmup.volume = 0;
+      warmup.rate = 10;
+      synth.speak(warmup);
+      mobileSpeechUnlocked = true;
+    }
+  } catch {
+    // Ignore Safari/WebView quirks
+  }
+}
 
 /**
  * Reliable Async Voice Loading (Fast-Cached):
@@ -724,7 +779,7 @@ export function waitForVoices(timeoutMs: number = 500): Promise<SpeechSynthesisV
 }
 
 const GLOBAL_MALE_VOICE_RE =
-  /(niwat|narong|somchai|\bmale\b|\bman\b|\bboy\b|\bguy\b|david|mark|daniel|alex|george|fred|james|richard|christopher|eric|ryan|roger|steffan|aaron|arthur|gordon|oliver|rishi|otoya|ichiro|keita|daichi|naoki|injoon|hyunsu|yunxi|yunjian|yunyang|kangkang|danny|pablo|alvaro|jorge|diego|raul|thomas|henri|paul|nicolas|stefan|conrad|killian|markus|namminh|ardi|andika|antonio|fabio|dmitry|pavel|hamed|madhur)/i;
+  /(niwat|narong|somchai|somsak|sarawut|anirut|chatchai|kittisak|th-th-x-mol|\bmale\b|\bman\b|\bboy\b|\bguy\b|david|mark|daniel|alex|george|fred|james|richard|christopher|eric|ryan|roger|steffan|andrew|brian|aaron|albert|arthur|gordon|oliver|rishi|reed|eddy|grandpa|junior|ralph|bruce|otoya|ichiro|keita|daichi|naoki|injoon|hyunsu|yunxi|yunjian|yunyang|kangkang|danny|pablo|alvaro|jorge|diego|raul|thomas|henri|paul|nicolas|stefan|conrad|killian|markus|namminh|ardi|andika|antonio|fabio|cosimo|luca|sean|ravi|dmitry|pavel|hamed|prabhat|madhur|hemant)/i;
 
 const LANGUAGE_NAME_HINTS: Record<string, RegExp> = {
   th: /(thai|ไทย)/i,
@@ -880,13 +935,13 @@ export function selectBestVoice(
     return exactRegionVoices[0] || langVoices[0];
   }
 
-  // Female Voice Priority: exclude known male voices first
+  // Female Voice Priority: strictly exclude ALL known male voices (never fall back to a male voice)
   const exactFemalePool = exactRegionVoices.filter((v) => !GLOBAL_MALE_VOICE_RE.test(v.name));
   const allFemalePool = langVoices.filter((v) => !GLOBAL_MALE_VOICE_RE.test(v.name));
   const searchPools: SpeechSynthesisVoice[][] = [];
   if (exactFemalePool.length > 0) searchPools.push(exactFemalePool);
   if (allFemalePool.length > 0) searchPools.push(allFemalePool);
-  if (searchPools.length === 0) searchPools.push(exactRegionVoices.length > 0 ? exactRegionVoices : langVoices);
+  if (searchPools.length === 0) return null;
 
   const priorityPatterns = FEMALE_PRIORITY_BY_PREFIX[prefix] || DEFAULT_FEMALE_PATTERNS;
 
@@ -897,7 +952,24 @@ export function selectBestVoice(
     }
   }
 
-  return searchPools[0][0] || langVoices[0];
+  return searchPools[0][0] || null;
+}
+
+/**
+ * Checks whether the currently loaded voice list already contains a verified female voice
+ * for the requested language (so we don't accidentally speak early with a partial local list
+ * before neural female voices like Premwadee / Kanya / Google ภาษาไทย finish loading).
+ */
+export function hasVerifiedFemaleVoiceLoaded(
+  voices: SpeechSynthesisVoice[],
+  lang: VoiceLang
+): boolean {
+  if (!voices || voices.length === 0) return false;
+  const best = selectBestVoice(voices, lang, 'female');
+  if (!best) return false;
+  const prefix = getLangPrefix(lang);
+  const patterns = FEMALE_PRIORITY_BY_PREFIX[prefix] || DEFAULT_FEMALE_PATTERNS;
+  return patterns.some((re) => re.test(best.name));
 }
 
 /**
@@ -930,11 +1002,20 @@ export async function speakWithPinkTikkyVoice(
   const targetLang = options?.langOverride
     ? normalizeVoiceLang(options.langOverride)
     : settings.lang;
-  const voices = await waitForVoices();
+  const synth = window.speechSynthesis;
+  const syncVoices = synth.getVoices();
+  const useSyncDirectly =
+    syncVoices &&
+    syncVoices.length > 0 &&
+    (settings.voiceGender === 'male' || hasVerifiedFemaleVoiceLoaded(syncVoices, targetLang));
+  const voices = useSyncDirectly ? syncVoices : await waitForVoices();
   const chosenVoice = selectBestVoice(voices, targetLang, settings.voiceGender);
 
-  // Flush any stale queued speech immediately before speaking
+  // Flush any stale queued speech immediately before speaking & resume if paused on mobile
   cancelActiveSpeechSynthesis();
+  if (synth.paused) {
+    synth.resume();
+  }
 
   const utterance = new SpeechSynthesisUtterance(spokenText);
   utterance.lang = chosenVoice?.lang || targetLang;
@@ -955,7 +1036,10 @@ export async function speakWithPinkTikkyVoice(
   };
 
   try {
-    window.speechSynthesis.speak(utterance);
+    synth.speak(utterance);
+    if (synth.paused) {
+      synth.resume();
+    }
     return true;
   } catch {
     options?.onError?.();

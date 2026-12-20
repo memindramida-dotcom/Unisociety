@@ -7,15 +7,27 @@ import {
   loadNodeMetrics,
   saveNodeMetrics,
 } from '../services/LocalMeshRewardEngine';
-import { useUniSocietyMeshHub } from '../services/UniSocietyMeshHub';
+import {
+  useUniSocietyMeshHub,
+  type AdminNodeMonitorSnapshot,
+} from '../services/UniSocietyMeshHub';
 import {
   clearPersonalViewCache,
   exportUserDataJSON,
   getChunkCacheStats,
   isSmartCacheEnabled,
+  loadLocalStore,
   setSmartCacheEnabled,
+  subscribeChunkCacheStats,
   type ChunkCacheStats,
 } from '../utils/chunkedMedia';
+import {
+  decryptPayloadAesGcm,
+  encryptPayloadAesGcm,
+  isAesGcmEnvelope,
+  isWebCryptoAesGcmAvailable,
+} from '../utils/sovereignCrypto';
+import { useAccountSync } from '../context/AccountSyncContext';
 import {
   getPiUsername,
   initPiSDK,
@@ -471,7 +483,10 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
   const [errorText, setErrorText] = useState<string>('');
   const [statusNotice, setStatusNotice] = useState<string>('');
   const [backupSnapshotCode, setBackupSnapshotCode] = useState<string>('');
+  const [backupPinInput, setBackupPinInput] = useState<string>('');
+  const [restorePinInput, setRestorePinInput] = useState<string>('');
   const [restoreInputCode, setRestoreInputCode] = useState<string>('');
+  const [isCryptoWorking, setIsCryptoWorking] = useState<boolean>(false);
   const [qrTab, setQrTab] = useState<'pay' | 'receive'>('pay');
   const [merchantTarget, setMerchantTarget] = useState<string>('');
   const [payAmountPi, setPayAmountPi] = useState<string>('');
@@ -482,11 +497,30 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const {
+    currentUserId,
+    effectiveUser,
+    isCloudSynced,
+    posts,
+    archivedPosts,
+    stories,
+    archivedStories,
+    clips,
+    galleryStore,
+    globalPostsCount,
+  } = useAccountSync();
+
+  const {
     hub: meshHub,
     grantHubConsent,
     revokeHubConsent,
     enqueueOfflineAction,
     triggerManualSync,
+    flushOfflineQueueAsync,
+    pingRelayNodes,
+    addRelayNodeUrl,
+    removeRelayNodeUrl,
+    fetchAdminNodeMonitorSnapshot,
+    sendZeroPiiNodeHeartbeat,
   } = useUniSocietyMeshHub();
 
   const [smartCacheEnabled, setSmartCacheEnabledState] = useState<boolean>(() =>
@@ -500,15 +534,37 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
     relayNodePool: { chunkCount: 0, totalBytes: 0, totalMB: 0 },
   });
   const [clearingChunkCache, setClearingChunkCache] = useState<boolean>(false);
+  const [nodeMonitor, setNodeMonitor] = useState<AdminNodeMonitorSnapshot | null>(null);
+  const [nodeMonitorExpanded, setNodeMonitorExpanded] = useState<boolean>(false);
+  const [nodeMonitorLoading, setNodeMonitorLoading] = useState<boolean>(false);
+  const [newRelayUrlInput, setNewRelayUrlInput] = useState<string>('');
 
   const refreshChunkStats = useCallback(async () => {
     const stats = await getChunkCacheStats();
     setChunkStats(stats);
   }, []);
 
+  const refreshNodeMonitor = useCallback(async () => {
+    setNodeMonitorLoading(true);
+    try {
+      const snap = await fetchAdminNodeMonitorSnapshot();
+      setNodeMonitor(snap);
+    } finally {
+      setNodeMonitorLoading(false);
+    }
+  }, [fetchAdminNodeMonitorSnapshot]);
+
+  // Real-time IndexedDB Smart Cache subscription (auto-updates MB whenever posts/media cache changes)
   useEffect(() => {
-    void refreshChunkStats();
-  }, [refreshChunkStats]);
+    return subscribeChunkCacheStats((stats) => {
+      setChunkStats(stats);
+    });
+  }, []);
+
+  // Load initial Admin Node Monitor snapshot once cleanly (quota-safe)
+  useEffect(() => {
+    void refreshNodeMonitor();
+  }, [refreshNodeMonitor]);
 
   // Production Guard: Managed notice timer ref (cleared on consecutive calls & unmount)
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -598,30 +654,52 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
 
   const handleExportMyDataJson = () => {
     const activePiUsername = piUsername || getPiUsername();
-    let resolvedUsername = activePiUsername || deviceId;
+    const resolvedUsername =
+      activePiUsername || effectiveUser.displayName?.trim() || deviceId;
 
-    if (!activePiUsername) {
-      try {
-        const savedProfileRaw = window.localStorage.getItem('popsocial_user_profile_v1');
-        if (savedProfileRaw) {
-          const parsedProfile = JSON.parse(savedProfileRaw) as {
-            handle?: string;
-            username?: string;
-            name?: string;
-          };
-          const candidate = parsedProfile?.handle || parsedProfile?.username || parsedProfile?.name;
-          if (typeof candidate === 'string' && candidate.trim()) {
-            resolvedUsername = candidate.trim();
-          }
-        }
-      } catch {
-        // Fall back safely to Zero-PII deviceId
-      }
-    }
+    // Pull real live data from AccountSyncContext (localStorage + Firestore) via loadLocalStore()
+    const localStoreSnapshot = loadLocalStore(currentUserId);
 
     const sovereignSnapshot = {
       sovereignty: '100% User-Owned · Zero-PII',
       piUsername: activePiUsername ? `@${activePiUsername}` : undefined,
+      accountId: currentUserId,
+      isCloudSynced,
+      profile: {
+        displayName: effectiveUser.displayName,
+        roleTitle: effectiveUser.roleTitle,
+        followerSummary: effectiveUser.followerSummary,
+        kycStatus: effectiveUser.kycStatus,
+        hasAvatar: Boolean(effectiveUser.avatarUrl),
+        intro: localStoreSnapshot.profileIntro ?? null,
+      },
+      socialDataSummary: {
+        postsCount: posts.length,
+        archivedPostsCount: archivedPosts.length,
+        storiesCount: stories.length,
+        archivedStoriesCount: archivedStories.length,
+        clipsCount: clips.length,
+        globalCommunityPostsCount: globalPostsCount,
+        profilePhotosCount: galleryStore.profilePhotos.length,
+        coverPhotosCount: galleryStore.coverPhotos.length,
+        customAlbumsCount: galleryStore.customAlbums.length,
+      },
+      posts: posts.map((p) => ({
+        id: p.id,
+        authorName: p.authorName,
+        content: p.content,
+        privacy: p.privacy,
+        createdAt: p.createdAt,
+        likesCount: p.likesCount,
+        commentsCount: p.comments?.length ?? 0,
+        mediaCount: p.media?.length ?? 0,
+      })),
+      archivedPostsCount: archivedPosts.length,
+      storiesCount: stories.length,
+      clipsCount: clips.length,
+      localStoreKeys: Object.keys(localStoreSnapshot).filter(
+        (k) => localStoreSnapshot[k] !== null && localStoreSnapshot[k] !== undefined
+      ),
       deviceId,
       smartCacheEnabled,
       chunkCacheStats: chunkStats,
@@ -633,6 +711,7 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
         cachedShardKB: meshHub.cachedShardKB,
         pendingSyncCount: meshHub.pendingSyncCount,
         syncedTotalCount: meshHub.syncedTotalCount,
+        fastestRelayUrl: meshHub.fastestRelayUrl,
       },
       storageProfile,
       relayCycle,
@@ -651,7 +730,7 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
       showNotice(
         activePiUsername
           ? `ส่งออกไฟล์ข้อมูลส่วนตัวของ @${activePiUsername} (.json) เรียบร้อยแล้วค่ะ`
-          : 'ส่งออกไฟล์ข้อมูลส่วนตัว (.json) ลงเครื่องของคุณเรียบร้อยแล้วค่ะ'
+          : `ส่งออกไฟล์ข้อมูลจริงของ ${resolvedUsername} (.json) ลงเครื่องเรียบร้อยแล้วค่ะ`
       );
     } else {
       showNotice('ไม่สามารถส่งออกไฟล์ .json ได้ในขณะนี้ กรุณาลองอีกครั้งค่ะ');
@@ -739,6 +818,7 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
       setRelayCycle(next);
       saveRelayCycle(next);
       setCountdownText('24:00:00');
+      void sendZeroPiiNodeHeartbeat({ force: true, reason: 'relay_stopped', relayCycleActive: false });
       showNotice('หยุดรอบส่งต่อข้อมูลแล้ว และบันทึกคะแนนสะสมเข้ายอดรวมเรียบร้อยค่ะ');
     } else {
       const existing = loadNodeMetrics(deviceId);
@@ -752,6 +832,7 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
       };
       setRelayCycle(next);
       saveRelayCycle(next);
+      void sendZeroPiiNodeHeartbeat({ force: true, reason: 'relay_started', relayCycleActive: true });
       showNotice('เปิดรอบส่งต่อข้อมูล 24 ชม. สำเร็จ! เครื่องของคุณกำลังช่วยเครือข่ายค่ะ');
     }
   };
@@ -889,50 +970,103 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
     }
   };
 
-  const generateOfflineBackupSnapshot = useCallback(async () => {
-    const encoded = encodeBase64Utf8(
-      JSON.stringify({
-        v: 3,
-        sourceDevice: deviceId,
-        exportedAt: Date.now(),
-        vault: configs,
-        meshQueue,
-        vouchers,
-      })
-    );
-    setBackupSnapshotCode(encoded);
-    const checksum = await computeSha256(encoded);
-    const newPacket: OfflineMeshPacket = {
-      packetId: `PKT-${checksum.slice(0, 8).toUpperCase()}`,
-      senderDeviceId: deviceId,
-      targetDeviceId: 'BACKUP-VAULT',
-      encryptedPayload: encoded,
-      sizeBytes: encoded.length,
-      timestamp: Date.now(),
-      status: 'queued_offline',
-    };
-    setMeshQueue(
-      saveMeshQueueWithAutoEviction(
-        [newPacket, ...meshQueue],
-        storageProfile?.allocatedQuotaMB || 50
-      )
-    );
-    if (relayCycle.isActive) {
-      setRelayCycle((prev) => {
-        const next = { ...prev, relayedCount: prev.relayedCount + 1 };
-        saveRelayCycle(next);
-        return next;
-      });
-    }
-  }, [deviceId, configs, meshQueue, vouchers, storageProfile, relayCycle.isActive]);
-
-  const handleRestoreFromBackupCode = () => {
-    try {
-      if (!restoreInputCode.trim()) {
-        setErrorText('กรุณาวางรหัสสำรองข้อมูลก่อนกดกู้คืนค่ะ');
+  const generateOfflineBackupSnapshot = useCallback(
+    async (pinToUse?: string) => {
+      const activePin = (pinToUse ?? backupPinInput).trim();
+      if (activePin.length < 4) {
+        setErrorText('กรุณากำหนดรหัส PIN อย่างน้อย 4 หลัก เพื่อเข้ารหัสข้อมูลด้วย AES-256-GCM ค่ะ');
         return;
       }
-      const parsed = JSON.parse(decodeBase64Utf8(restoreInputCode.trim())) as {
+      if (!isWebCryptoAesGcmAvailable()) {
+        setErrorText('อุปกรณ์/โปรโตคอลนี้ไม่รองรับ Web Crypto AES-GCM กรุณาเปิดผ่าน HTTPS ค่ะ');
+        return;
+      }
+      setIsCryptoWorking(true);
+      setErrorText('');
+      try {
+        const plainPayload = JSON.stringify({
+          v: 4,
+          sourceDevice: deviceId,
+          exportedAt: Date.now(),
+          profile: {
+            displayName: effectiveUser.displayName,
+            roleTitle: effectiveUser.roleTitle,
+          },
+          vault: configs,
+          meshQueue,
+          vouchers,
+        });
+        const encryptedEnvelope = await encryptPayloadAesGcm(plainPayload, activePin);
+        setBackupSnapshotCode(encryptedEnvelope);
+        const checksum = await computeSha256(encryptedEnvelope);
+        const newPacket: OfflineMeshPacket = {
+          packetId: `PKT-${checksum.slice(0, 8).toUpperCase()}`,
+          senderDeviceId: deviceId,
+          targetDeviceId: 'BACKUP-VAULT',
+          encryptedPayload: encryptedEnvelope,
+          sizeBytes: encryptedEnvelope.length,
+          timestamp: Date.now(),
+          status: 'queued_offline',
+        };
+        setMeshQueue(
+          saveMeshQueueWithAutoEviction(
+            [newPacket, ...meshQueue],
+            storageProfile?.allocatedQuotaMB || 50
+          )
+        );
+        if (relayCycle.isActive) {
+          setRelayCycle((prev) => {
+            const next = { ...prev, relayedCount: prev.relayedCount + 1 };
+            saveRelayCycle(next);
+            return next;
+          });
+        }
+        showNotice('เข้ารหัสข้อมูลสำรองด้วย Web Crypto AES-256-GCM (PBKDF2) สำเร็จค่ะ');
+      } catch (err) {
+        setErrorText(
+          err instanceof Error ? err.message : 'ไม่สามารถเข้ารหัส AES-256-GCM ได้ในขณะนี้ค่ะ'
+        );
+      } finally {
+        setIsCryptoWorking(false);
+      }
+    },
+    [
+      backupPinInput,
+      deviceId,
+      effectiveUser.displayName,
+      effectiveUser.roleTitle,
+      configs,
+      meshQueue,
+      vouchers,
+      storageProfile,
+      relayCycle.isActive,
+      showNotice,
+    ]
+  );
+
+  const handleRestoreFromBackupCode = async () => {
+    const rawCode = restoreInputCode.trim();
+    if (!rawCode) {
+      setErrorText('กรุณาวางรหัสสำรองข้อมูลก่อนกดกู้คืนค่ะ');
+      return;
+    }
+    setIsCryptoWorking(true);
+    setErrorText('');
+    try {
+      let jsonText = '';
+      if (isAesGcmEnvelope(rawCode)) {
+        const cleanPin = restorePinInput.trim();
+        if (cleanPin.length < 4) {
+          setErrorText('รหัสนี้ถูกเข้ารหัส AES-256-GCM กรุณากรอก PIN ที่ใช้เข้ารหัสเพื่อถอดรหัสค่ะ');
+          return;
+        }
+        jsonText = await decryptPayloadAesGcm(rawCode, cleanPin);
+      } else {
+        // Legacy v3 Base64 backup compatibility
+        jsonText = decodeBase64Utf8(rawCode);
+      }
+
+      const parsed = JSON.parse(jsonText) as {
         vault?: Record<PopModuleId, ModuleSecurityConfig | null>;
         meshQueue?: OfflineMeshPacket[];
         vouchers?: QrPaymentVoucher[];
@@ -959,14 +1093,21 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
           saveQrVouchers(parsed.vouchers);
         }
         setRestoreInputCode('');
+        setRestorePinInput('');
         setErrorText('');
         setModalMode(null);
-        showNotice('กู้คืนข้อมูล รหัสล็อก และประวัติสแกนจ่ายสำเร็จแบบออฟไลน์ค่ะ');
+        showNotice('ถอดรหัส AES-256-GCM และกู้คืนข้อมูลสำเร็จแบบออฟไลน์ค่ะ');
       } else {
         setErrorText('รูปแบบรหัสสำรองข้อมูลไม่ถูกต้องค่ะ');
       }
-    } catch {
-      setErrorText('ไม่สามารถอ่านข้อมูลสำรองได้ กรุณาตรวจสอบรหัสอีกครั้งค่ะ');
+    } catch (err) {
+      setErrorText(
+        err instanceof Error
+          ? err.message
+          : 'ไม่สามารถถอดรหัสข้อมูลสำรองได้ กรุณาตรวจสอบรหัสและ PIN อีกครั้งค่ะ'
+      );
+    } finally {
+      setIsCryptoWorking(false);
     }
   };
 
@@ -1218,21 +1359,33 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
                 if (!meshHub.isOnline) {
                   enqueueOfflineAction('manual_checkpoint', { zeroPii: true });
                   showNotice('ขณะนี้ออฟไลน์ บันทึกคำสั่งลงคิวรอซิงก์อัตโนมัติเรียบร้อยค่ะ');
                   return;
                 }
                 const res = triggerManualSync();
-                void refreshChunkStats();
+                const flushedReal = await flushOfflineQueueAsync(true);
+                await refreshChunkStats();
+                await refreshNodeMonitor();
                 showNotice(
-                  `ซิงก์สถานะ Hub สำเร็จ (แคช Zero-PII ${res.shardsReady} ชุด, เคลียร์คิว ${res.flushed} รายการ)`
+                  `ซิงก์สถานะ Hub สำเร็จ (แคช Zero-PII ${res.shardsReady} ชุด, ส่งคิวขึ้น Firestore จริง ${flushedReal} รายการ)`
                 );
               }}
               className="px-3 py-1.5 rounded-xl text-[11px] font-semibold bg-neutral-800 hover:bg-neutral-700 border border-white/15 text-neutral-200 cursor-pointer transition-colors"
             >
               ซิงก์แคชตอนนี้
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setErrorText('');
+                setModalMode('offline_backup');
+              }}
+              className="px-3 py-1.5 rounded-xl text-[11px] font-semibold bg-neutral-800 hover:bg-neutral-700 border border-emerald-400/35 text-emerald-200 cursor-pointer transition-colors"
+            >
+              🔐 สำรอง AES-GCM
             </button>
             {!isPwaInstalled && (
               <button
@@ -1259,6 +1412,200 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
               📦 ส่งออกข้อมูลของฉัน (.json)
             </button>
           </div>
+        </div>
+
+        {/* Admin Node Monitor & Multi-Provider Health Card */}
+        <div className="p-4 rounded-2xl bg-neutral-900/90 border border-[#D4AF37]/30 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <h3 className="text-xs sm:text-sm font-bold text-[#F6DE92]">
+                ภาพรวมเครือข่ายโหนด (Admin Node Monitor &amp; Multi-Provider Health)
+              </h3>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={nodeMonitorLoading}
+                onClick={() => {
+                  void sendZeroPiiNodeHeartbeat({
+                    force: true,
+                    reason: 'admin_refresh',
+                    relayCycleActive: relayCycle.isActive,
+                  }).then(() => refreshNodeMonitor());
+                }}
+                className="px-2.5 py-1 rounded-lg text-[10.5px] font-semibold bg-neutral-800 hover:bg-neutral-700 disabled:opacity-50 border border-white/15 text-neutral-200 cursor-pointer"
+              >
+                {nodeMonitorLoading ? 'กำลังตรวจเช็ก...' : '↻ อัปเดตโหนด/Ping'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setNodeMonitorExpanded((prev) => !prev)}
+                className="px-2.5 py-1 rounded-lg text-[10.5px] font-semibold bg-neutral-800 hover:bg-neutral-700 border border-[#D4AF37]/40 text-amber-200 cursor-pointer"
+              >
+                {nodeMonitorExpanded ? 'ซ่อนรายละเอียด ▲' : 'ดูปลายทาง & Relay ▼'}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+            <div className="p-2.5 rounded-xl bg-neutral-950/80 border border-white/10">
+              <p className="text-[10px] text-neutral-400">โหนดออนไลน์รวม</p>
+              <p className="text-sm font-bold text-emerald-300 tabular-nums mt-0.5">
+                {nodeMonitor?.totalOnlineNodes ?? 1} โหนด
+              </p>
+            </div>
+            <div className="p-2.5 rounded-xl bg-neutral-950/80 border border-white/10">
+              <p className="text-[10px] text-neutral-400">มือถือ PWA / แท็บเล็ต</p>
+              <p className="text-sm font-bold text-sky-300 tabular-nums mt-0.5">
+                {(nodeMonitor?.mobilePwaNodes ?? 0) + (nodeMonitor?.tabletNodes ?? 0)} เครื่อง
+              </p>
+            </div>
+            <div className="p-2.5 rounded-xl bg-neutral-950/80 border border-white/10">
+              <p className="text-[10px] text-neutral-400">คอมพิวเตอร์ Relay Node</p>
+              <p className="text-sm font-bold text-amber-300 tabular-nums mt-0.5">
+                {nodeMonitor?.desktopRelayNodes ?? 0} เครื่อง
+              </p>
+            </div>
+            <div className="p-2.5 rounded-xl bg-neutral-950/80 border border-white/10">
+              <p className="text-[10px] text-neutral-400">พื้นที่แคชเครือข่ายรวม</p>
+              <p className="text-sm font-bold text-[#F6DE92] tabular-nums mt-0.5">
+                {nodeMonitor
+                  ? nodeMonitor.totalCacheMB >= 1024
+                    ? `${nodeMonitor.totalCacheGB.toFixed(2)} GB`
+                    : `${nodeMonitor.totalCacheMB.toFixed(2)} MB`
+                  : `${(chunkStats.totalMB + meshHub.cachedShardKB / 1024).toFixed(2)} MB`}
+              </p>
+            </div>
+          </div>
+
+          {nodeMonitorExpanded && (
+            <div className="space-y-3 pt-2 border-t border-white/10">
+              {/* Multi-Provider Health List */}
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-semibold text-neutral-300">
+                  สถานะปลายทาง Multi-Provider (Race-to-First):
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {(nodeMonitor?.providers ?? []).map((prov) => (
+                    <div
+                      key={prov.id}
+                      className="px-3 py-2 rounded-xl bg-neutral-950/90 border border-white/10 flex items-start justify-between gap-2 text-[11px]"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-white truncate">{prov.label}</p>
+                        {prov.note && (
+                          <p className="text-[10px] text-neutral-400 mt-0.5">{prov.note}</p>
+                        )}
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 border ${
+                          prov.status === 'healthy'
+                            ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                            : prov.status === 'placeholder'
+                              ? 'bg-neutral-800 border-white/15 text-neutral-300'
+                              : prov.status === 'quota_paused' || prov.status === 'degraded'
+                                ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
+                                : 'bg-rose-500/20 border-rose-400/40 text-rose-200'
+                        }`}
+                      >
+                        {prov.status === 'healthy'
+                          ? prov.latencyMs !== null
+                            ? `พร้อม (${prov.latencyMs}ms)`
+                            : 'พร้อม'
+                          : prov.status === 'placeholder'
+                            ? 'Placeholder'
+                            : prov.status === 'quota_paused'
+                              ? 'พักโควตา'
+                              : prov.status === 'degraded'
+                                ? 'ช้า/ขัดข้อง'
+                                : 'ออฟไลน์'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Dynamic Commander RELAY_NODES (Cloudflare Tunnel URLs) */}
+              <div className="space-y-2 pt-2 border-t border-white/10">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] font-semibold text-neutral-300">
+                    เครื่องคอมพิวเตอร์ขุนพล (RELAY_NODES / Cloudflare Tunnel):
+                  </p>
+                  {nodeMonitor?.fastestRelayUrl && (
+                    <span className="text-[10px] text-emerald-300 font-semibold">
+                      ⚡ ไวสุด: {nodeMonitor.fastestRelayUrl} ({nodeMonitor.fastestRelayLatencyMs}ms)
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex gap-2">
+                  <input
+                    type="url"
+                    value={newRelayUrlInput}
+                    onChange={(e) => setNewRelayUrlInput(e.target.value)}
+                    placeholder="https://commander-node.trycloudflare.com"
+                    className="flex-1 px-3 py-1.5 rounded-xl bg-neutral-950 border border-white/15 focus:border-[#D4AF37] outline-none text-xs text-white placeholder:text-neutral-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = addRelayNodeUrl(newRelayUrlInput);
+                      if (!res.ok) {
+                        showNotice(res.error || 'URL ไม่ถูกต้องค่ะ');
+                        return;
+                      }
+                      setNewRelayUrlInput('');
+                      void pingRelayNodes().then(() => refreshNodeMonitor());
+                      showNotice(`เพิ่มลิงก์ขุนพล ${res.normalizedUrl} และเริ่ม Ping ทดสอบแล้วค่ะ`);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-neutral-950 text-xs font-bold shrink-0 cursor-pointer"
+                  >
+                    + เพิ่มโหนด
+                  </button>
+                </div>
+
+                {nodeMonitor && nodeMonitor.relayNodes.length > 0 ? (
+                  <div className="space-y-1">
+                    {nodeMonitor.relayNodes.map((rn) => (
+                      <div
+                        key={rn.url}
+                        className="px-3 py-1.5 rounded-lg bg-neutral-950 border border-white/10 flex items-center justify-between gap-2 text-[11px]"
+                      >
+                        <span className="truncate font-mono text-neutral-200">{rn.url}</span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span
+                            className={`text-[10px] font-bold ${
+                              rn.status === 'online' ? 'text-emerald-300' : 'text-rose-300'
+                            }`}
+                          >
+                            {rn.status === 'online'
+                              ? `ออนไลน์ (${rn.latencyMs ?? 0}ms)`
+                              : 'ไม่ตอบสนอง'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              removeRelayNodeUrl(rn.url);
+                              void refreshNodeMonitor();
+                            }}
+                            className="text-neutral-400 hover:text-rose-300 text-xs cursor-pointer"
+                            title="ลบ URL โหนดนี้"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[10.5px] text-neutral-400">
+                    ยังไม่ได้เพิ่มลิงก์ Cloudflare Tunnel ขุนพล (ระบบใช้ IndexedDB + Firestore อัตโนมัติ)
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Sovereign Device Identity & Action Bar */}
@@ -1513,12 +1860,12 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
               </form>
             )}
 
-            {/* Mode 3: Offline Backup & Restore Snapshot */}
+            {/* Mode 3: Offline Backup & Restore Snapshot (Real Web Crypto AES-256-GCM + PBKDF2) */}
             {modalMode === 'offline_backup' && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <h3 className="text-base font-bold text-pink-200">
-                    📱⇄📱 สำรองและกู้คืนข้อมูลแบบออฟไลน์
+                    🔐 สำรองและกู้คืนข้อมูล (AES-256-GCM)
                   </h3>
                   <button
                     type="button"
@@ -1530,13 +1877,36 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
                 </div>
 
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs">
+                  <p className="text-[11px] text-neutral-300 leading-relaxed">
+                    เข้ารหัสด้วย Web Crypto API (PBKDF2-SHA256 → AES-GCM 256-bit) โหนดอื่นไม่สามารถเปิดอ่านข้อมูลดิบได้หากไม่มี PIN ของคุณ
+                  </p>
+                  <div className="flex gap-2">
+                    <input
+                      type="password"
+                      value={backupPinInput}
+                      onChange={(e) => {
+                        setBackupPinInput(e.target.value);
+                        setErrorText('');
+                      }}
+                      placeholder="ตั้ง PIN เข้ารหัส (อย่างน้อย 4 หลัก)"
+                      className="flex-1 px-3 py-2 rounded-xl bg-neutral-950 border border-white/15 focus:border-emerald-400 outline-none text-xs text-white"
+                    />
+                    <button
+                      type="button"
+                      disabled={isCryptoWorking}
+                      onClick={() => void generateOfflineBackupSnapshot()}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-neutral-950 text-xs font-bold shrink-0 cursor-pointer"
+                    >
+                      {isCryptoWorking ? 'กำลังเข้ารหัส...' : 'สร้างรหัสเข้ารหัส'}
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between text-xs pt-1">
                     <span className="text-neutral-300 font-semibold">
-                      รหัสสำรองข้อมูลเครื่องนี้ (คิว Mesh: {meshQueue.length} แพ็กเก็ต)
+                      Ciphertext AES-GCM (คิว Mesh: {meshQueue.length} แพ็กเก็ต)
                     </span>
                     <button
                       type="button"
-                      onClick={() => void handleCopyText(backupSnapshotCode, 'รหัสสำรองข้อมูล')}
+                      onClick={() => void handleCopyText(backupSnapshotCode, 'รหัสสำรอง AES-GCM')}
                       className="text-amber-300 hover:text-amber-200 font-semibold cursor-pointer"
                     >
                       คัดลอกรหัส
@@ -1546,14 +1916,25 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
                     readOnly
                     rows={3}
                     value={backupSnapshotCode}
+                    placeholder="กรอก PIN แล้วกด 'สร้างรหัสเข้ารหัส' เพื่อสร้าง UNIAES1:... ciphertext"
                     className="w-full p-2.5 rounded-xl bg-neutral-950 border border-white/15 text-[11px] font-mono text-emerald-200 resize-none"
                   />
                 </div>
 
                 <div className="space-y-2 pt-2 border-t border-white/10">
                   <label className="block text-xs text-neutral-300 font-semibold">
-                    กู้คืนข้อมูลจากเครื่องอื่น (วางรหัสสำรองด้านล่าง)
+                    ถอดรหัสและกู้คืนข้อมูลจากเครื่องอื่น
                   </label>
+                  <input
+                    type="password"
+                    value={restorePinInput}
+                    onChange={(e) => {
+                      setRestorePinInput(e.target.value);
+                      setErrorText('');
+                    }}
+                    placeholder="กรอก PIN ที่ใช้เข้ารหัสเพื่อถอดรหัส AES-GCM"
+                    className="w-full px-3 py-2 rounded-xl bg-neutral-950 border border-white/15 focus:border-pink-400 outline-none text-xs text-white"
+                  />
                   <textarea
                     rows={3}
                     value={restoreInputCode}
@@ -1561,7 +1942,7 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
                       setRestoreInputCode(e.target.value);
                       setErrorText('');
                     }}
-                    placeholder="วางรหัสสำรอง Base64 ที่นี่..."
+                    placeholder="วางรหัสสำรอง UNIAES1:... ที่นี่"
                     className="w-full p-2.5 rounded-xl bg-neutral-950 border border-white/15 focus:border-pink-400 outline-none text-[11px] font-mono text-white resize-none"
                   />
                   {errorText && <p className="text-xs text-pink-300">{errorText}</p>}
@@ -1575,10 +1956,11 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={handleRestoreFromBackupCode}
-                      className="px-4 py-2 rounded-xl bg-pink-400 hover:bg-pink-300 text-neutral-950 text-xs font-bold cursor-pointer"
+                      disabled={isCryptoWorking}
+                      onClick={() => void handleRestoreFromBackupCode()}
+                      className="px-4 py-2 rounded-xl bg-pink-400 hover:bg-pink-300 disabled:opacity-50 text-neutral-950 text-xs font-bold cursor-pointer"
                     >
-                      กู้คืนข้อมูลออฟไลน์
+                      {isCryptoWorking ? 'กำลังถอดรหัส...' : 'ถอดรหัสและกู้คืนข้อมูล'}
                     </button>
                   </div>
                 </div>

@@ -33,7 +33,7 @@ export const ECOSYSTEM_PILLARS: EcosystemPillar[] = [
   },
   {
     id: 'modern-trade',
-    name: 'Pi Modern Trade Hub',
+    name: 'Modern Trade Hub',
     subtitle: '(Global Mall)',
     thaiLabel: 'ศูนย์การค้าสมัยใหม่ระดับโลก',
     description: 'ศูนย์รวมร้านค้า สินค้าคุณภาพ และห้างสรรพสินค้าดิจิทัลบนเครือข่าย Pi',
@@ -41,7 +41,7 @@ export const ECOSYSTEM_PILLARS: EcosystemPillar[] = [
   },
   {
     id: 'logistics',
-    name: 'PiLogis Hub',
+    name: 'Logis Hub',
     subtitle: '(Global Logistics)',
     thaiLabel: 'ระบบขนส่งและโลจิสติกส์ระดับโลก',
     description: 'เครือข่ายจัดส่งสินค้าทางอากาศและภาคพื้นดิน ติดตามสถานะพัสดุแบบเรียลไทม์',
@@ -49,7 +49,7 @@ export const ECOSYSTEM_PILLARS: EcosystemPillar[] = [
   },
   {
     id: 'pro-assets',
-    name: 'Pi Pro & Asset Services',
+    name: 'Pro & Asset Services',
     subtitle: '(Pro Services & High-Value Assets)',
     thaiLabel: 'บริการมืออาชีพและสินทรัพย์มูลค่าสูง',
     description: 'ศูนย์บริการผู้เชี่ยวชาญ อสังหาริมทรัพย์ และการดูแลสินทรัพย์มูลค่าสูงอย่างปลอดภัย',

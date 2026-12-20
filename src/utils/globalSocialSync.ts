@@ -35,6 +35,7 @@ export interface PublicProfileRecord {
   visibility: 'public';
   displayName: string;
   roleTitle: string;
+  bio?: string;
   avatarUrl?: string;
   piUsername?: string;
   piVerified: boolean;
@@ -46,6 +47,8 @@ export interface GlobalPostRecord {
   postId: string;
   ownerId: string;
   visibility: 'public';
+  status?: 'active' | 'deleted';
+  deletedAt?: number;
   createdAtMs: number;
   likesCount: number;
   commentsCount: number;
@@ -144,6 +147,7 @@ export function subscribePublicProfiles(
           visibility: 'public',
           displayName: data.displayName,
           roleTitle: data.roleTitle || 'สมาชิก UniSociety',
+          bio: data.bio,
           avatarUrl: data.avatarUrl,
           piUsername: data.piUsername,
           piVerified: Boolean(data.piVerified),
@@ -162,8 +166,12 @@ export function subscribePublicProfiles(
   );
 }
 
+/**
+ * Subscribes to `/globalPosts` and reports both active community posts AND tombstoned post IDs
+ * (`status === 'deleted'`) so peer devices immediately purge deleted posts & their IndexedDB chunks.
+ */
 export function subscribeGlobalPosts(
-  onUpdate: (records: GlobalPostRecord[]) => void
+  onUpdate: (records: GlobalPostRecord[], tombstonedIds?: string[]) => void
 ): Unsubscribe {
   if (isFirestoreQuotaPaused()) {
     return () => {};
@@ -171,14 +179,24 @@ export function subscribeGlobalPosts(
   const q = query(
     collection(db, 'globalPosts'),
     where('visibility', '==', 'public'),
-    limit(30)
+    limit(40)
   );
   return onSnapshot(
     q,
     (snapshot) => {
       const records: GlobalPostRecord[] = [];
+      const tombstonedIds: string[] = [];
+
       snapshot.forEach((docSnap) => {
         const data = docSnap.data() as Partial<GlobalPostRecord>;
+        const resolvedPostId = data?.payload?.id || data?.postId || docSnap.id;
+
+        if (data?.status === 'deleted') {
+          if (resolvedPostId) tombstonedIds.push(resolvedPostId);
+          if (docSnap.id && docSnap.id !== resolvedPostId) tombstonedIds.push(docSnap.id);
+          return;
+        }
+
         if (!data?.payload?.id) return;
         const createdAtMs = clampTimestampMs(data.createdAtMs ?? data.payload.createdAt);
         const likesCount =
@@ -194,6 +212,7 @@ export function subscribeGlobalPosts(
           postId: data.postId || docSnap.id,
           ownerId: data.ownerId || data.payload.authorId || '',
           visibility: 'public',
+          status: 'active',
           createdAtMs,
           likesCount,
           commentsCount,
@@ -206,7 +225,7 @@ export function subscribeGlobalPosts(
         });
       });
       records.sort((a, b) => b.createdAtMs - a.createdAtMs);
-      onUpdate(records);
+      onUpdate(records, tombstonedIds);
     },
     (error) => {
       logFirestoreError(error, OperationType.LIST, 'globalPosts');
@@ -339,7 +358,8 @@ export async function fetchGlobalPostComments(postId: string): Promise<FeedComme
 
 export async function publishPublicProfile(
   uid: string,
-  identity: UserIdentity
+  identity: UserIdentity,
+  extra?: { bio?: string }
 ): Promise<boolean> {
   if (!uid || isFirestoreQuotaPaused()) return false;
   const docRef = doc(db, 'publicProfiles', uid);
@@ -361,6 +381,7 @@ export async function publishPublicProfile(
     const baseFields = stripUndefinedDeep({
       displayName: (identity.displayName || 'สมาชิก UniSociety').trim().slice(0, 120),
       roleTitle: (identity.roleTitle || 'สมาชิก UniSociety').trim().slice(0, 160),
+      bio: typeof extra?.bio === 'string' ? extra.bio.trim().slice(0, 200) : undefined,
       avatarUrl: safeAvatar,
       piUsername: piSession?.username ? piSession.username.trim().slice(0, 64) : undefined,
       piVerified,
@@ -400,15 +421,8 @@ export async function publishGlobalPost(
   const docPath = `globalPosts/${docId}`;
 
   if (!isPublicPost(preparedPost)) {
-    // If post was switched to 'only-me', remove it from public global feed if present
-    try {
-      const snap = await getDoc(docRef);
-      if (snap.exists() && snap.data()?.ownerId === uid) {
-        await deleteDoc(docRef);
-      }
-    } catch {
-      // Ignore non-existent or non-owner
-    }
+    // Switching to 'only-me' writes a tombstone so peer caches immediately drop public copies
+    await tombstoneGlobalPost(uid, preparedPost.id);
     return true;
   }
 
@@ -425,7 +439,10 @@ export async function publishGlobalPost(
 
     const snap = await getDoc(docRef);
     if (snap.exists()) {
-      const existingOwner = snap.data()?.ownerId;
+      const existingData = snap.data();
+      // Respect terminal tombstone lock
+      if (existingData?.status === 'deleted') return true;
+      const existingOwner = existingData?.ownerId;
       if (existingOwner === uid) {
         await updateDoc(docRef, {
           payload: cleanPayload,
@@ -445,6 +462,7 @@ export async function publishGlobalPost(
         postId: docId,
         ownerId: uid,
         visibility: 'public',
+        status: 'active',
         createdAtMs,
         likesCount,
         commentsCount,
@@ -471,7 +489,7 @@ export async function updateGlobalPostEngagement(
   const docPath = `globalPosts/${docId}`;
   try {
     const snap = await getDoc(docRef);
-    if (!snap.exists()) return false;
+    if (!snap.exists() || snap.data()?.status === 'deleted') return false;
     await updateDoc(docRef, {
       likesCount: Math.max(0, Math.floor(likesCount)),
       commentsCount: Math.max(0, Math.floor(commentsCount)),
@@ -497,7 +515,7 @@ export async function publishGlobalPostComment(
 
   try {
     const parentSnap = await getDoc(doc(db, 'globalPosts', postDocId));
-    if (!parentSnap.exists()) return false;
+    if (!parentSnap.exists() || parentSnap.data()?.status === 'deleted') return false;
 
     const safeAvatar =
       comment.authorAvatarUrl && !comment.authorAvatarUrl.startsWith('blob:')
@@ -529,18 +547,45 @@ export async function publishGlobalPostComment(
   }
 }
 
-export async function deleteGlobalPost(uid: string, postId: string): Promise<void> {
-  if (!uid || !postId || isFirestoreQuotaPaused()) return;
+/**
+ * Tombstone Deletion: Marks `/globalPosts/{postId}` with `status: "deleted"` and `deletedAt`
+ * instead of silently deleting the document, so every peer device receives the tombstone
+ * and immediately purges both the post and all associated media chunks from IndexedDB.
+ */
+export async function tombstoneGlobalPost(
+  uid: string,
+  postId: string,
+  deletedAt = Date.now()
+): Promise<boolean> {
+  if (!uid || !postId || isFirestoreQuotaPaused()) return false;
   const docId = sanitizeFirestoreDocId(postId, 'post');
   const docRef = doc(db, 'globalPosts', docId);
   try {
     const snap = await getDoc(docRef);
-    if (snap.exists() && snap.data()?.ownerId === uid) {
-      await deleteDoc(docRef);
+    if (snap.exists()) {
+      if (snap.data()?.ownerId !== uid) return false;
+      if (snap.data()?.status === 'deleted') return true;
+      await updateDoc(docRef, {
+        status: 'deleted',
+        deletedAt,
+        payload: {
+          id: postId,
+          deleted: true,
+          deletedAt,
+        },
+        updatedAt: serverTimestamp(),
+      });
+      return true;
     }
+    return true;
   } catch (error) {
-    logFirestoreError(error, OperationType.DELETE, `globalPosts/${docId}`);
+    logFirestoreError(error, OperationType.UPDATE, `globalPosts/${docId}`);
+    return false;
   }
+}
+
+export async function deleteGlobalPost(uid: string, postId: string): Promise<void> {
+  await tombstoneGlobalPost(uid, postId, Date.now());
 }
 
 export async function publishGlobalStory(

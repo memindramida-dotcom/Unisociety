@@ -213,7 +213,7 @@ export const UniSocietyHome: React.FC<UniSocietyHomeProps> = ({
               className="inline-flex items-center gap-1.5 sm:gap-2 cursor-pointer shrink-0"
               aria-label={`UniSociety ${t.home}`}
             >
-              <UniSocietyLogoMark className="w-8 h-7 sm:w-10 sm:h-8 shrink-0" />
+              <UniSocietyLogoMark className="w-9 h-9 sm:w-11 sm:h-11 shrink-0" />
               <span className="text-lg sm:text-2xl font-bold tracking-tight text-white leading-none whitespace-nowrap">
                 UniSociety
               </span>

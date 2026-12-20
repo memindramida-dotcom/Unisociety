@@ -8,6 +8,14 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPiRouter } from './server/piRoutes.ts';
+import {
+  createMobileVerifyRouter,
+  getPendingDeviceApprovalRequestsForKeys,
+  normalizeAccountLookupKey,
+  verifyDeviceApprovalWatch,
+  type DeviceApprovalIncomingPayload,
+  type DeviceApprovalPublicSnapshot,
+} from './server/mobileVerifyRoutes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2020,6 +2028,28 @@ async function startServer() {
   app.use('/api/pi', createPiRouter());
 
   // ============================================================================
+  // ISOLATED MOBILE ONE-TIME VERIFICATION & FACEBOOK-STYLE ONE-TAP APPROVE MODULE
+  // (server/mobileVerifyRoutes.ts) — Zero-PII, Zero QR, Instant Real-Time Push
+  // ============================================================================
+  let notifyDeviceApprovalRequested: ((incoming: DeviceApprovalIncomingPayload) => void) | null = null;
+  let notifyDeviceApprovalWatchers: ((snapshot: DeviceApprovalPublicSnapshot) => void) | null = null;
+  let notifyDeviceApprovalCancelled: ((requestId: string, accountLookupKey: string) => void) | null = null;
+  app.use(
+    '/api/liveness',
+    createMobileVerifyRouter({
+      onDeviceApprovalRequested: (incoming) => {
+        notifyDeviceApprovalRequested?.(incoming);
+      },
+      onDeviceApprovalUpdate: (snapshot) => {
+        notifyDeviceApprovalWatchers?.(snapshot);
+      },
+      onDeviceApprovalCancelled: (requestId, accountLookupKey) => {
+        notifyDeviceApprovalCancelled?.(requestId, accountLookupKey);
+      },
+    })
+  );
+
+  // ============================================================================
   // AEROSPACE DTN STORE-AND-FORWARD INGEST ENDPOINT (/api/dtn/ingest)
   // Receives compressed Zero-PII DTN bundles with SHA-256 + anti-duplicate ledger
   // ============================================================================
@@ -2243,6 +2273,12 @@ async function startServer() {
 
   const rooms = new Map<string, RoomState>();
   const socketToPeer = new Map<WebSocket, RealtimePeer>();
+  // Waiting new-device watchers: requestId -> Set<WebSocket>
+  const deviceApproveWatchers = new Map<string, Set<WebSocket>>();
+  const socketToApprovalWatch = new Map<WebSocket, string>();
+  // Already-logged-in trusted devices: normalized account key -> Set<WebSocket>
+  const trustedDeviceListeners = new Map<string, Set<WebSocket>>();
+  const socketToTrustedKeys = new Map<WebSocket, Set<string>>();
   const MAX_ROOM_HISTORY = 50;
 
   const getOrCreateRoom = (roomId: string): RoomState => {
@@ -2327,6 +2363,76 @@ async function startServer() {
       type: 'dtn:ingested',
       record,
     });
+  };
+
+  const removeSocketFromApprovalWatch = (ws: WebSocket) => {
+    const prevRequestId = socketToApprovalWatch.get(ws);
+    if (!prevRequestId) return;
+    socketToApprovalWatch.delete(ws);
+    const subs = deviceApproveWatchers.get(prevRequestId);
+    if (subs) {
+      subs.delete(ws);
+      if (subs.size === 0) {
+        deviceApproveWatchers.delete(prevRequestId);
+      }
+    }
+  };
+
+  const removeSocketFromTrustedListeners = (ws: WebSocket) => {
+    const prevKeys = socketToTrustedKeys.get(ws);
+    if (!prevKeys) return;
+    socketToTrustedKeys.delete(ws);
+    for (const key of prevKeys) {
+      const subs = trustedDeviceListeners.get(key);
+      if (subs) {
+        subs.delete(ws);
+        if (subs.size === 0) {
+          trustedDeviceListeners.delete(key);
+        }
+      }
+    }
+  };
+
+  notifyDeviceApprovalRequested = (incoming) => {
+    const subs = trustedDeviceListeners.get(incoming.accountLookupKey);
+    if (!subs || subs.size === 0) return;
+    const payload: Record<string, unknown> = {
+      type: 'device_approve:incoming',
+      request: incoming,
+    };
+    for (const ws of subs) {
+      safeSend(ws, payload);
+    }
+  };
+
+  notifyDeviceApprovalCancelled = (requestId, accountLookupKey) => {
+    const subs = trustedDeviceListeners.get(accountLookupKey);
+    if (!subs || subs.size === 0) return;
+    const payload: Record<string, unknown> = {
+      type: 'device_approve:cancelled',
+      requestId,
+    };
+    for (const ws of subs) {
+      safeSend(ws, payload);
+    }
+  };
+
+  notifyDeviceApprovalWatchers = (snapshot) => {
+    const subs = deviceApproveWatchers.get(snapshot.requestId);
+    if (!subs || subs.size === 0) return;
+    const payload: Record<string, unknown> = {
+      type: 'device_approve:status',
+      ...snapshot,
+    };
+    for (const ws of subs) {
+      safeSend(ws, payload);
+    }
+    if (snapshot.status !== 'pending') {
+      for (const ws of subs) {
+        socketToApprovalWatch.delete(ws);
+      }
+      deviceApproveWatchers.delete(snapshot.requestId);
+    }
   };
 
   wss.on('connection', (ws) => {
@@ -2432,6 +2538,89 @@ async function startServer() {
           },
           assignedPeerId
         );
+        return;
+      }
+
+      // Facebook-Style One-Tap Device Approval: New device watches its request status
+      if (msgType === 'device_approve:watch') {
+        const requestId = typeof msg.requestId === 'string' ? msg.requestId.trim() : '';
+        const requesterToken = typeof msg.requesterToken === 'string' ? msg.requesterToken.trim() : '';
+        const snapshot = verifyDeviceApprovalWatch(requestId, requesterToken);
+        if (!snapshot) {
+          safeSend(ws, {
+            type: 'device_approve:status',
+            requestId,
+            status: 'expired',
+            error: 'Request expired or invalid token',
+          });
+          return;
+        }
+        removeSocketFromApprovalWatch(ws);
+        if (snapshot.status === 'pending') {
+          let subs = deviceApproveWatchers.get(requestId);
+          if (!subs) {
+            subs = new Set();
+            deviceApproveWatchers.set(requestId, subs);
+          }
+          subs.add(ws);
+          socketToApprovalWatch.set(ws, requestId);
+        }
+        safeSend(ws, {
+          type: 'device_approve:status',
+          ...snapshot,
+        });
+        return;
+      }
+
+      if (msgType === 'device_approve:unwatch') {
+        removeSocketFromApprovalWatch(ws);
+        return;
+      }
+
+      // Already-logged-in verified device listens for incoming One-Tap Approve notifications
+      if (msgType === 'device_approve:listen') {
+        const verificationToken =
+          typeof msg.verificationToken === 'string' ? msg.verificationToken.trim() : '';
+        if (verificationToken.length < 12 || verificationToken.length > 1024) {
+          return;
+        }
+        const rawKeys = Array.isArray(msg.accountKeys) ? msg.accountKeys : [];
+        const normalizedKeys = Array.from(
+          new Set(
+            rawKeys
+              .filter((k): k is string => typeof k === 'string')
+              .map((k) => normalizeAccountLookupKey(k))
+              .filter((k) => k.length >= 2)
+          )
+        ).slice(0, 6);
+
+        removeSocketFromTrustedListeners(ws);
+        if (normalizedKeys.length === 0) return;
+
+        const keySet = new Set(normalizedKeys);
+        socketToTrustedKeys.set(ws, keySet);
+        for (const key of keySet) {
+          let subs = trustedDeviceListeners.get(key);
+          if (!subs) {
+            subs = new Set();
+            trustedDeviceListeners.set(key, subs);
+          }
+          subs.add(ws);
+        }
+
+        // Immediately sync any pending requests waiting for this account (idempotent reconnect)
+        const pendingList = getPendingDeviceApprovalRequestsForKeys(normalizedKeys);
+        for (const reqItem of pendingList) {
+          safeSend(ws, {
+            type: 'device_approve:incoming',
+            request: reqItem,
+          });
+        }
+        return;
+      }
+
+      if (msgType === 'device_approve:unlisten') {
+        removeSocketFromTrustedListeners(ws);
         return;
       }
 
@@ -2604,6 +2793,8 @@ async function startServer() {
     });
 
     ws.on('close', () => {
+      removeSocketFromApprovalWatch(ws);
+      removeSocketFromTrustedListeners(ws);
       const peer = socketToPeer.get(ws);
       if (peer) {
         removePeerFromCurrentRoom(peer);
@@ -2612,6 +2803,8 @@ async function startServer() {
     });
 
     ws.on('error', () => {
+      removeSocketFromApprovalWatch(ws);
+      removeSocketFromTrustedListeners(ws);
       const peer = socketToPeer.get(ws);
       if (peer) {
         removePeerFromCurrentRoom(peer);

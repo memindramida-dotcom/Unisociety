@@ -193,7 +193,7 @@ export const HOME_FOUR_PILLARS_TOUR: ReadonlyArray<HomePillarTourStep> = [
     id: 'modern-trade',
     stepNumber: 2,
     icon: '🛍️',
-    title: 'Pi Modern Trade Hub',
+    title: 'Modern Trade Hub',
     subtitle: 'ศูนย์กลางการค้ายุคใหม่โปร่งใส',
     summary:
       'ช้อปปิ้งและเชื่อมต่อร้านค้าครีเอเตอร์-ผู้ประกอบการอย่างเป็นธรรม ตรวจสอบได้ และปลอดภัยสำหรับทุกวัยค่ะ',
@@ -202,7 +202,7 @@ export const HOME_FOUR_PILLARS_TOUR: ReadonlyArray<HomePillarTourStep> = [
     id: 'logistics',
     stepNumber: 3,
     icon: '🚚',
-    title: 'PiLogis Hub',
+    title: 'Logis Hub',
     subtitle: 'เครือข่ายขนส่งและโลจิสติกส์อัจฉริยะ',
     summary:
       'ติดตามพัสดุ จัดการการจัดส่ง และเชื่อมโยงบริการขนส่งอย่างรวดเร็ว โปร่งใส และเป็นมิตรกับชุมชนค่ะ',
@@ -211,7 +211,7 @@ export const HOME_FOUR_PILLARS_TOUR: ReadonlyArray<HomePillarTourStep> = [
     id: 'pro-assets',
     stepNumber: 4,
     icon: '💎',
-    title: 'Pi Pro & Asset Services',
+    title: 'Pro & Asset Services',
     subtitle: 'บริการมืออาชีพและจัดการสินทรัพย์อย่างปลอดภัย',
     summary:
       'ศูนย์รวมเครื่องมือสำหรับผู้เชี่ยวชาญ บริการตรวจสอบสิทธิ์ และข้อมูลการจัดการสินทรัพย์อย่างมีมาตรฐานค่ะ',

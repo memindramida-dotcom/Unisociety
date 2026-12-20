@@ -16,6 +16,7 @@ import {
   getNavigationConfirmationText,
   matchPinkTikkyVoiceIntent,
   pinkTikkyVoiceSettings,
+  unlockMobileSpeechAutoplay,
 } from '../../services/PinkTikkyVoiceSettings';
 import {
   LEGAL_GATE_TRIGGERED_EVENT,
@@ -41,6 +42,7 @@ import {
 
 export interface PinkTikkyCompanionOverlayProps {
   activeScreen: AppScreenId;
+  entryGateOpen?: boolean;
   onNavigateHome?: () => void;
   onOpenLegal: (tab?: LegalTabId) => void;
   onOpenPillar: (pillar: EcosystemPillarId) => void;
@@ -59,6 +61,7 @@ export interface PinkTikkyCompanionOverlayProps {
  */
 export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps> = ({
   activeScreen,
+  entryGateOpen = false,
   onNavigateHome,
   onOpenLegal,
   onOpenPillar,
@@ -77,17 +80,33 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
     });
   }
 
+  // Keep latest navigation callbacks in a ref so parent re-renders NEVER tear down or cancel active speech
+  const handlersRef = useRef({
+    onNavigateHome,
+    onOpenLegal,
+    onOpenPillar,
+    onNavigateRoute,
+  });
+  handlersRef.current = {
+    onNavigateHome,
+    onOpenLegal,
+    onOpenPillar,
+    onNavigateRoute,
+  };
+
   const hasSpokenStage1WelcomeRef = useRef<boolean>(false);
   const pendingSpeechRef = useRef<{ text: string; listenForConsentReply: boolean } | null>(null);
   const activeScreenRef = useRef<AppScreenId>(activeScreen);
   activeScreenRef.current = activeScreen;
+  const entryGateOpenRef = useRef<boolean>(entryGateOpen);
+  entryGateOpenRef.current = entryGateOpen;
 
   // Keep voice language synchronized with app language (any supported global locale)
   useEffect(() => {
     voiceEngineRef.current?.setLanguage(langMeta.speechLocale);
   }, [langMeta.speechLocale]);
 
-  // Cleanly dispose singleton subscription when overlay unmounts
+  // Cleanly dispose singleton subscription ONLY when overlay unmounts
   useEffect(() => {
     return () => {
       voiceEngineRef.current?.dispose();
@@ -108,31 +127,53 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
       voice.manualMuted = !shouldListen;
       voice.activeConversation = shouldListen;
 
-      const spoke = voice.speak(text, pinkTikkyVoiceSettings.getSettings().lang);
+      // Keep queued until browser speechSynthesis ACTUALLY fires onstart (handles Chrome/Safari autoplay cleanly)
+      let actuallyStarted = false;
+      pendingSpeechRef.current = { text, listenForConsentReply };
+
+      const spoke = voice.speak(text, pinkTikkyVoiceSettings.getSettings().lang, {
+        onActualStart: () => {
+          actuallyStarted = true;
+          if (pendingSpeechRef.current?.text === text) {
+            pendingSpeechRef.current = null;
+          }
+        },
+        onError: () => {
+          if (!actuallyStarted) {
+            pendingSpeechRef.current = { text, listenForConsentReply };
+          }
+        },
+      });
       if (!spoke) {
         pendingSpeechRef.current = { text, listenForConsentReply };
         return;
       }
 
-      // Verify if browser speechSynthesis actually began speaking (handles autoplay restrictions gracefully)
+      // Double-check whether native speechSynthesis actually began producing audio
       window.setTimeout(() => {
-        if (
+        if (actuallyStarted) {
+          if (pendingSpeechRef.current?.text === text) {
+            pendingSpeechRef.current = null;
+          }
+          return;
+        }
+        const synthActive =
           typeof window !== 'undefined' &&
           'speechSynthesis' in window &&
-          !window.speechSynthesis.speaking &&
-          !window.speechSynthesis.pending &&
-          !voice.isSpeaking
-        ) {
-          pendingSpeechRef.current = { text, listenForConsentReply };
+          window.speechSynthesis.speaking;
+        if (synthActive) {
+          if (pendingSpeechRef.current?.text === text) {
+            pendingSpeechRef.current = null;
+          }
         } else {
-          pendingSpeechRef.current = null;
+          pendingSpeechRef.current = { text, listenForConsentReply };
         }
-      }, 450);
+      }, 650);
     },
     []
   );
 
-  // Configure PinkTikkyVoiceEngine callbacks for consent replies, global intents, full navigation, GPS & Open Q&A
+  // Configure PinkTikkyVoiceEngine callbacks ONCE on mount (never cancels speech on parent re-renders!)
   useEffect(() => {
     const voice = voiceEngineRef.current;
     if (!voice) return;
@@ -144,10 +185,17 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
         }
       },
       onTranscriptReady: async (transcript, handsBusyContext) => {
+        const {
+          onNavigateHome: navHome,
+          onOpenLegal: openLegal,
+          onOpenPillar: openPillar,
+          onNavigateRoute: navRoute,
+        } = handlersRef.current;
+
         // Stage 1 voice reply: "พาไปอ่าน", "ได้เลย", "โอเค" -> navigate straight to Legal Charter
         if (!isLegalConsentAccepted() && isGoToLegalVoiceCommand(transcript)) {
           voice.muteAndStopAll();
-          onOpenLegal('privacy');
+          openLegal('privacy');
           return;
         }
 
@@ -193,24 +241,24 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
             };
             voice.speak(labelMap[classified.targetRoute], currentLang);
           }
-          onNavigateRoute(classified.targetRoute);
+          navRoute(classified.targetRoute);
           return;
         }
         if (classified.intent === 'NAV_PILLAR' && classified.targetPillar) {
           if (isLegalConsentAccepted()) {
             voice.speak(getNavigationConfirmationText(classified.targetPillar, currentLang), currentLang);
           }
-          onOpenPillar(classified.targetPillar);
+          openPillar(classified.targetPillar);
           return;
         }
         if (classified.intent === 'NAV_LEGAL') {
           voice.speak(getNavigationConfirmationText('legal', currentLang), currentLang);
-          onOpenLegal(classified.targetLegalTab || 'privacy');
+          openLegal(classified.targetLegalTab || 'privacy');
           return;
         }
         if (classified.intent === 'NAV_HOME' || classified.intent === 'NAV_BACK') {
           voice.speak(getNavigationConfirmationText('home', currentLang), currentLang);
-          onNavigateHome?.();
+          navHome?.();
           return;
         }
 
@@ -218,18 +266,18 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
           const confirmSpeech = getNavigationConfirmationText(intent.target, currentLang);
           if (intent.target === 'legal') {
             voice.speak(confirmSpeech, currentLang);
-            onOpenLegal('privacy');
+            openLegal('privacy');
             return;
           }
           if (intent.target === 'home') {
             voice.speak(confirmSpeech, currentLang);
-            onNavigateHome?.();
+            navHome?.();
             return;
           }
           if (isLegalConsentAccepted()) {
             voice.speak(confirmSpeech, currentLang);
           }
-          onOpenPillar(intent.target);
+          openPillar(intent.target);
           return;
         }
 
@@ -259,26 +307,29 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
         }
       },
     });
+  }, []);
 
-    return () => {
-      voice.stopAll();
-    };
-  }, [onNavigateHome, onNavigateRoute, onOpenLegal, onOpenPillar]);
-
-  // Unlock browser speech synthesis silently on first pointer/keyboard gesture if autoplay blocked initial voice
+  // Unlock browser speech synthesis SYNCHRONOUSLY on first click/tap/keyboard gesture if autoplay blocked initial voice
   useEffect(() => {
     const handleFirstGesture = () => {
+      unlockMobileSpeechAutoplay();
       const pending = pendingSpeechRef.current;
       if (!pending || activeScreenRef.current !== 'home') return;
+      // Do not consume pending greeting while the user is still typing inside EntryChoiceModal
+      if (entryGateOpenRef.current) return;
       pendingSpeechRef.current = null;
       speakWithGestureFallback(pending.text, pending.listenForConsentReply);
     };
 
-    window.addEventListener('pointerdown', handleFirstGesture, { passive: true });
-    window.addEventListener('keydown', handleFirstGesture, { passive: true });
+    window.addEventListener('click', handleFirstGesture, { passive: true, capture: true });
+    window.addEventListener('pointerdown', handleFirstGesture, { passive: true, capture: true });
+    window.addEventListener('touchstart', handleFirstGesture, { passive: true, capture: true });
+    window.addEventListener('keydown', handleFirstGesture, { passive: true, capture: true });
     return () => {
-      window.removeEventListener('pointerdown', handleFirstGesture);
-      window.removeEventListener('keydown', handleFirstGesture);
+      window.removeEventListener('click', handleFirstGesture, true);
+      window.removeEventListener('pointerdown', handleFirstGesture, true);
+      window.removeEventListener('touchstart', handleFirstGesture, true);
+      window.removeEventListener('keydown', handleFirstGesture, true);
     };
   }, [speakWithGestureFallback]);
 
@@ -286,6 +337,11 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
   useEffect(() => {
     if (activeScreen !== 'home') {
       pendingSpeechRef.current = null;
+      return;
+    }
+
+    // While EntryChoiceModal is open, wait cleanly so Pink Tikky never burns her greeting behind the login overlay
+    if (entryGateOpen) {
       return;
     }
 
@@ -310,7 +366,7 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
         hasSpokenStage1WelcomeRef.current = true;
         const timer = window.setTimeout(() => {
           speakWithGestureFallback(STAGE1_CONSENT_WELCOME_SPEECH, true);
-        }, 250);
+        }, 220);
         return () => window.clearTimeout(timer);
       }
       return;
@@ -326,7 +382,7 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
           markSleepCurfewShownThisSession();
           const timer = window.setTimeout(() => {
             speakWithGestureFallback(curfew.curfewMessage, false);
-          }, 300);
+          }, 260);
           return () => window.clearTimeout(timer);
         }
         return;
@@ -335,10 +391,10 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
       const greeting = buildTimezoneAwareGreeting(appLang);
       const timer = window.setTimeout(() => {
         speakWithGestureFallback(greeting.greetingText, false);
-      }, 300);
+      }, 260);
       return () => window.clearTimeout(timer);
     }
-  }, [activeScreen, appLang, speakWithGestureFallback]);
+  }, [activeScreen, appLang, entryGateOpen, speakWithGestureFallback]);
 
   // Listen for Legal Gatekeeping Warning (when unconsented user taps one of the 4 Home pillars)
   // and external GPS Co-Pilot Deep Link requests

@@ -23,6 +23,15 @@
           "maxLength": 160,
           "description": "Creator or member role subtitle."
         },
+        "bio": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional profile biography."
+        },
+        "intro": {
+          "type": "object",
+          "description": "Optional structured profile intro details (work, education, city, website, hobbies)."
+        },
         "followerSummary": {
           "type": "string",
           "maxLength": 120,
@@ -93,8 +102,8 @@
         },
         "status": {
           "type": "string",
-          "enum": ["active", "archived", "trashed"],
-          "description": "Lifecycle state of the post across Feed, Archive, and Trash."
+          "enum": ["active", "archived", "trashed", "deleted"],
+          "description": "Lifecycle state of the post across Feed, Archive, Trash, and Tombstone Deletion."
         },
         "createdAtMs": {
           "type": "number",
@@ -107,6 +116,10 @@
         "trashedAtMs": {
           "type": "number",
           "description": "Epoch timestamp in milliseconds when moved to trash."
+        },
+        "deletedAtMs": {
+          "type": "number",
+          "description": "Epoch timestamp in milliseconds when tombstoned/deleted permanently."
         },
         "payload": {
           "type": "object",
@@ -496,6 +509,7 @@
         "visibility": { "type": "string", "enum": ["public"] },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "roleTitle": { "type": "string", "maxLength": 160 },
+        "bio": { "type": "string", "maxLength": 200 },
         "avatarUrl": { "type": "string", "maxLength": 450000 },
         "piUsername": { "type": "string", "maxLength": 64 },
         "piVerified": { "type": "boolean" },
@@ -508,12 +522,14 @@
     },
     "GlobalFeedPost": {
       "title": "GlobalFeedPost",
-      "description": "Shared public community post visible across all devices and users.",
+      "description": "Shared public community post visible across all devices and users (supports Tombstone Deletion).",
       "type": "object",
       "properties": {
         "postId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "visibility": { "type": "string", "enum": ["public"] },
+        "status": { "type": "string", "enum": ["active", "deleted"] },
+        "deletedAt": { "type": "number" },
         "createdAtMs": { "type": "number" },
         "likesCount": { "type": "integer" },
         "commentsCount": { "type": "integer" },
@@ -570,6 +586,23 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["clipId", "ownerId", "visibility", "createdAtMs", "payload", "createdAt", "updatedAt"]
+    },
+    "NetworkNodeHeartbeat": {
+      "title": "NetworkNodeHeartbeat",
+      "description": "Zero-PII distributed node heartbeat for real-time node counting and Admin Node Monitor (never stores personal data).",
+      "type": "object",
+      "properties": {
+        "nodeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "status": { "type": "string", "enum": ["active", "idle"] },
+        "deviceType": { "type": "string", "enum": ["mobile_pwa", "desktop_relay", "tablet_pwa"] },
+        "cacheMB": { "type": "number" },
+        "timestamp": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nodeId", "ownerId", "visibility", "status", "deviceType", "cacheMB", "timestamp", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -624,6 +657,10 @@
     "/globalClips/{clipId}": {
       "schema": { "$ref": "#/entities/GlobalPopClipItem" },
       "description": "Shared public PopClips visible across users."
+    },
+    "/networkNodes/{nodeId}": {
+      "schema": { "$ref": "#/entities/NetworkNodeHeartbeat" },
+      "description": "Zero-PII distributed mesh node heartbeats for real node counting and Admin Node Monitor."
     }
   }
 }

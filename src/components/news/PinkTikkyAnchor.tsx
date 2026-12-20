@@ -26,6 +26,7 @@ import {
   getNavigationConfirmationText,
   matchPinkTikkyVoiceIntent,
   pinkTikkyVoiceSettings,
+  unlockMobileSpeechAutoplay,
   type VoiceLang,
 } from '../../services/PinkTikkyVoiceSettings';
 import {
@@ -944,12 +945,19 @@ export const PinkTikkyAnchor: React.FC<PinkTikkyAnchorProps> = ({
     walkToPosition,
   ]);
 
-  // Tap Pink Tikky anytime to quietly pause/resume background hands-free voice (zero error banners on mascot)
+  // Tap Pink Tikky anytime to start hands-free AI voice conversation (PinkTikkyBrain) or pause when already active
   const handleToggleAnchorMic = useCallback(() => {
     const voice = anchorVoiceRef.current;
     if (!voice) return;
 
-    if (!voice.manualMuted || micActive) {
+    // Unlock mobile browser speechSynthesis autoplay right inside this direct user tap
+    unlockMobileSpeechAutoplay();
+    newsAnchorSpeechEngine.unlockMobileAudio();
+
+    const snapshot = voice.getSnapshot();
+    const isActivelyRunning = Boolean(micActive || snapshot.isListening || voice.isSpeaking);
+
+    if (isActivelyRunning) {
       voice.muteAndStopAll();
       setMicActive(false);
       return;

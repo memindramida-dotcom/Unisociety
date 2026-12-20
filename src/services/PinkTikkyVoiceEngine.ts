@@ -26,6 +26,7 @@ import {
   clampSpeechRate,
   getNextProactiveKeepAlivePrompt,
   getStopConversationFarewell,
+  hasVerifiedFemaleVoiceLoaded,
   isStopConversationCommand,
   matchPinkTikkyVoiceIntent,
   normalizeBrandNameForSpeech as normalizeCanonicalBrandName,
@@ -34,6 +35,7 @@ import {
   pinkTikkyVoiceSettings,
   selectBestVoice,
   speakWithPinkTikkyVoice,
+  unlockMobileSpeechAutoplay,
   waitForVoices,
   type PinkTikkyVoiceSettingsState,
   type VoiceLang,
@@ -1323,6 +1325,9 @@ export class PinkTikkyVoiceEngine {
       this.attachMediaStream(options.stream ?? null);
     }
 
+    // Unlock mobile speechSynthesis autoplay synchronously inside the user's tap/click
+    unlockMobileSpeechAutoplay();
+
     // If Pink Tikky is currently talking when the user manually taps the mic, stop speech so the phone mic is free
     if (this.isSpeaking) {
       this.interruptSpeech();
@@ -1415,7 +1420,12 @@ export class PinkTikkyVoiceEngine {
   public speak(
     rawText: string,
     langOverride?: string,
-    options?: { ignoreMute?: boolean; suppressKeepAlive?: boolean }
+    options?: {
+      ignoreMute?: boolean;
+      suppressKeepAlive?: boolean;
+      onActualStart?: () => void;
+      onError?: () => void;
+    }
   ): boolean {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
       return false;
@@ -1449,10 +1459,9 @@ export class PinkTikkyVoiceEngine {
     }
     this.emitState();
 
-    cancelActiveSpeechSynthesis();
+    const synth = window.speechSynthesis;
 
-    const startSpeechAsync = async () => {
-      const voices = await waitForVoices(450);
+    const dispatchUtterance = (voices: SpeechSynthesisVoice[]) => {
       if (generation !== this.speakGenerationId) {
         return;
       }
@@ -1468,7 +1477,11 @@ export class PinkTikkyVoiceEngine {
       const effectiveLang = langOverride ? normalizeVoiceLang(langOverride) : latestSettings.lang;
       const chosenVoice = selectBestVoice(voices, effectiveLang, latestSettings.voiceGender);
 
+      // Flush stale speech queue & resume mobile AudioContext/speechSynthesis before speaking
       cancelActiveSpeechSynthesis();
+      if (synth.paused) {
+        synth.resume();
+      }
 
       const utterance = new SpeechSynthesisUtterance(spokenText);
       utterance.lang = chosenVoice?.lang || effectiveLang;
@@ -1494,12 +1507,15 @@ export class PinkTikkyVoiceEngine {
         );
       };
 
-      const handleSpeechFinished = () => {
+      const handleSpeechFinished = (hadError = false) => {
         if (generation !== this.speakGenerationId) return;
         this.isSpeaking = false;
         this.currentSpokenText = '';
         dispatchLipPulse('end', 0);
         this.emitState();
+        if (hadError) {
+          options?.onError?.();
+        }
 
         // After finishing speech: auto-resume listening & arm 6–8s Proactive Keep-Alive
         if (!this.manualMuted && !this.userStoppedConversation) {
@@ -1526,6 +1542,7 @@ export class PinkTikkyVoiceEngine {
 
       utterance.onstart = () => {
         if (generation !== this.speakGenerationId) return;
+        options?.onActualStart?.();
         dispatchLipPulse('start', 0.9);
       };
       utterance.onboundary = (event: SpeechSynthesisEvent) => {
@@ -1534,17 +1551,33 @@ export class PinkTikkyVoiceEngine {
         const intensity = Math.min(1, 0.55 + (charLen % 5) * 0.11);
         dispatchLipPulse('boundary', intensity);
       };
-      utterance.onend = handleSpeechFinished;
-      utterance.onerror = handleSpeechFinished;
+      utterance.onend = () => handleSpeechFinished(false);
+      utterance.onerror = () => handleSpeechFinished(true);
 
       try {
-        window.speechSynthesis.speak(utterance);
+        synth.speak(utterance);
+        if (synth.paused) {
+          synth.resume();
+        }
       } catch {
-        handleSpeechFinished();
+        handleSpeechFinished(true);
       }
     };
 
-    void startSpeechAsync();
+    // Speak synchronously ONLY if a verified female voice for targetLang is already hydrated;
+    // otherwise wait briefly for voiceschanged so neural female voices (Premwadee/Kanya/Google Thai) load!
+    const targetLang = langOverride ? normalizeVoiceLang(langOverride) : settings.lang;
+    const syncVoices = synth.getVoices();
+    const canSpeakSyncWithFemaleVoice =
+      syncVoices &&
+      syncVoices.length > 0 &&
+      (settings.voiceGender === 'male' || hasVerifiedFemaleVoiceLoaded(syncVoices, targetLang));
+
+    if (canSpeakSyncWithFemaleVoice) {
+      dispatchUtterance(syncVoices);
+    } else {
+      void waitForVoices(450).then(dispatchUtterance);
+    }
     return true;
   }
 }

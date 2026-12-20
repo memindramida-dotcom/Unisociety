@@ -95,7 +95,6 @@ import {
   saveLocalVideoBlob,
 } from '../utils/localVideoStore';
 import {
-  deleteGlobalPost,
   deleteGlobalStory,
   fetchGlobalPostComments,
   publishGlobalClip,
@@ -108,11 +107,76 @@ import {
   subscribeGlobalPosts,
   subscribeGlobalStories,
   subscribePublicProfiles,
+  tombstoneGlobalPost,
   updateGlobalPostEngagement,
   type PublicProfileRecord,
 } from '../utils/globalSocialSync';
+import {
+  purgeChunksByEntityId,
+  runCacheMaintenance,
+} from '../utils/chunkedMedia';
+import { uniSocietyMeshHub } from '../services/UniSocietyMeshHub';
+import {
+  loadOwnerProfileIntro,
+  saveOwnerProfileIntro,
+  type ProfileIntroDetails,
+} from '../components/profile/profileExtrasStorage';
 import { updateLiveSystemContext } from '../utils/liveSystemContext';
 import { getPiSession, subscribePiSession } from '../utils/piIntegration';
+import {
+  getPermanentVerifiedAccount,
+  savePermanentVerifiedAccount,
+  saveVerificationMeta,
+  subscribeVerifiedAccount,
+  type SyncedAccountProfile,
+  type VerifiedAccountRecord,
+} from '../utils/mobileVerifyClient';
+
+const PROFILE_IDENTITY_STORAGE_PREFIX = 'unisociety_profile_identity_v1:';
+
+interface LocalProfileIdentityOverride {
+  displayName?: string;
+  roleTitle?: string;
+  bio?: string;
+  intro?: ProfileIntroDetails;
+  updatedAt: number;
+}
+
+function loadLocalProfileOverride(userId: string): LocalProfileIdentityOverride | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw =
+      window.localStorage.getItem(`${PROFILE_IDENTITY_STORAGE_PREFIX}${userId}`) ??
+      (userId !== 'local-owner'
+        ? window.localStorage.getItem(`${PROFILE_IDENTITY_STORAGE_PREFIX}local-owner`)
+        : null);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LocalProfileIdentityOverride>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      displayName: typeof parsed.displayName === 'string' ? parsed.displayName : undefined,
+      roleTitle: typeof parsed.roleTitle === 'string' ? parsed.roleTitle : undefined,
+      bio: typeof parsed.bio === 'string' ? parsed.bio : undefined,
+      intro: parsed.intro,
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveLocalProfileOverride(userId: string, data: LocalProfileIdentityOverride): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const serialized = JSON.stringify(data);
+    window.localStorage.setItem(`${PROFILE_IDENTITY_STORAGE_PREFIX}${userId}`, serialized);
+    if (userId !== 'local-owner') {
+      window.localStorage.setItem(`${PROFILE_IDENTITY_STORAGE_PREFIX}local-owner`, serialized);
+    }
+  } catch {
+    // Ignore storage quota errors safely
+  }
+}
 
 const SEED_POST_IDS = new Set(INITIAL_FEED_POSTS.map((p) => p.id));
 const SEED_STORY_IDS = new Set(INITIAL_STORIES.map((s) => s.id));
@@ -125,6 +189,8 @@ interface CloudUserProfileDoc {
   roleTitle: string;
   followerSummary: string;
   kycStatus: UserIdentity['kycStatus'];
+  bio?: string;
+  intro?: ProfileIntroDetails;
   avatarUrl?: string;
   coverUrl?: string;
   hiddenSeedPostIds?: string[];
@@ -134,10 +200,11 @@ interface CloudUserProfileDoc {
 interface CloudPostDoc {
   ownerId: string;
   postId: string;
-  status: 'active' | 'archived' | 'trashed';
+  status: 'active' | 'archived' | 'trashed' | 'deleted';
   createdAtMs: number;
   archivedAtMs?: number;
   trashedAtMs?: number;
+  deletedAtMs?: number;
   payload: FeedPost;
 }
 
@@ -482,11 +549,19 @@ export interface AccountSyncContextValue {
   // Unified live user identity (synced across Desktop, Mobile, Sidebar, Hub, Feed, Stories & Profile)
   currentUserId: string;
   effectiveUser: UserIdentity;
+  verifiedAccount: VerifiedAccountRecord | null;
+  applyApprovedDeviceProfile: (profile: SyncedAccountProfile, sessionToken: string) => void;
   coverPhotoUrl?: string;
   isOwnPost: (post: FeedPost) => boolean;
   publicProfiles: PublicProfileRecord[];
   globalPostsCount: number;
   syncPublicProfileNow: () => Promise<boolean>;
+  updateUserProfileIdentity: (patch: {
+    displayName?: string;
+    roleTitle?: string;
+    bio?: string;
+    intro?: ProfileIntroDetails;
+  }) => Promise<boolean>;
 
   // Unified Feed Posts, Archive & Trash state
   posts: FeedPost[];
@@ -540,6 +615,9 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [publicProfiles, setPublicProfiles] = useState<PublicProfileRecord[]>([]);
   const [globalPostsCount, setGlobalPostsCount] = useState<number>(0);
   const [piSessionTick, setPiSessionTick] = useState<number>(0);
+  const [verifiedAccount, setVerifiedAccount] = useState<VerifiedAccountRecord | null>(() =>
+    getPermanentVerifiedAccount()
+  );
   const globalPostIdsRef = useRef<Set<string>>(new Set());
   const fetchedGlobalCommentsCountRef = useRef<Map<string, number>>(new Map());
 
@@ -616,7 +694,14 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const isCloudSynced = Boolean(authReady && authUser && authUser.emailVerified);
   const activeUid = isCloudSynced && authUser ? authUser.uid : null;
-  const currentUserId = activeUid ?? 'local-owner';
+  const currentUserId = activeUid ?? verifiedAccount?.accountId ?? 'local-owner';
+
+  const [localProfileOverride, setLocalProfileOverride] =
+    useState<LocalProfileIdentityOverride | null>(() => loadLocalProfileOverride(currentUserId));
+
+  useEffect(() => {
+    setLocalProfileOverride(loadLocalProfileOverride(currentUserId));
+  }, [currentUserId]);
 
   // Unified Live UserIdentity used across Sidebar, WelcomeCard, Feed, Stories, PopClips & Profile
   const effectiveUser = useMemo<UserIdentity>(() => {
@@ -625,13 +710,33 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
       latestGalleryAvatar ||
       cloudProfile?.avatarUrl ||
       authUser?.photoURL ||
+      (verifiedAccount?.syncedFromTrustedDevice ? verifiedAccount.avatarUrl : undefined) ||
+      verifiedAccount?.avatarUrl ||
       DEFAULT_USER_IDENTITY.avatarUrl;
     const resolvedDisplayName =
-      cloudProfile?.displayName || authUser?.displayName || DEFAULT_USER_IDENTITY.displayName;
+      localProfileOverride?.displayName?.trim() ||
+      cloudProfile?.displayName?.trim() ||
+      (verifiedAccount?.syncedFromTrustedDevice ? verifiedAccount.displayName : undefined) ||
+      authUser?.displayName ||
+      verifiedAccount?.displayName ||
+      DEFAULT_USER_IDENTITY.displayName;
+    const resolvedRoleTitle =
+      localProfileOverride?.roleTitle?.trim() ||
+      cloudProfile?.roleTitle ||
+      (verifiedAccount?.syncedFromTrustedDevice ? verifiedAccount.roleTitle : undefined) ||
+      verifiedAccount?.roleTitle ||
+      DEFAULT_USER_IDENTITY.roleTitle;
+    const resolvedFollowerSummary =
+      (verifiedAccount?.syncedFromTrustedDevice ? verifiedAccount.followerSummary : undefined) ||
+      cloudProfile?.followerSummary ||
+      verifiedAccount?.followerSummary ||
+      DEFAULT_USER_IDENTITY.followerSummary;
 
     const piSession = getPiSession();
     const isLocallyVerified =
-      Boolean(piSession?.verified && !piSession?.isFallback) || readLocalHumanVerified();
+      Boolean(verifiedAccount?.verified) ||
+      Boolean(piSession?.verified && !piSession?.isFallback) ||
+      readLocalHumanVerified();
     const resolvedKycStatus: UserIdentity['kycStatus'] =
       cloudProfile?.kycStatus === 'verified' || isLocallyVerified
         ? 'verified'
@@ -639,12 +744,19 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     return {
       displayName: resolvedDisplayName,
-      roleTitle: cloudProfile?.roleTitle || DEFAULT_USER_IDENTITY.roleTitle,
-      followerSummary: cloudProfile?.followerSummary || DEFAULT_USER_IDENTITY.followerSummary,
+      roleTitle: resolvedRoleTitle,
+      followerSummary: resolvedFollowerSummary,
       kycStatus: resolvedKycStatus,
       avatarUrl: resolvedAvatar,
     };
-  }, [galleryStore.profilePhotos, cloudProfile, authUser, piSessionTick]);
+  }, [
+    galleryStore.profilePhotos,
+    cloudProfile,
+    authUser,
+    piSessionTick,
+    verifiedAccount,
+    localProfileOverride,
+  ]);
 
   const coverPhotoUrl = galleryStore.coverPhotos[0]?.url || cloudProfile?.coverUrl;
 
@@ -688,23 +800,74 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return unsubscribe;
   }, []);
 
-  // Re-evaluate effectiveUser & publicProfile when Pi Network session changes
+  // Re-evaluate effectiveUser & publicProfile when Pi Network session or Permanent Verified Account changes
   useEffect(() => {
-    return subscribePiSession(() => {
+    const unsubPi = subscribePiSession(() => {
       setPiSessionTick((n) => n + 1);
     });
+    const unsubVerified = subscribeVerifiedAccount((nextAcc) => {
+      setVerifiedAccount(nextAcc);
+    });
+    return () => {
+      unsubPi();
+      unsubVerified();
+    };
   }, []);
+
+  const applyApprovedDeviceProfile = useCallback(
+    (profile: SyncedAccountProfile, sessionToken: string) => {
+      const record: VerifiedAccountRecord = {
+        accountId: profile.accountId,
+        displayName: profile.displayName,
+        roleTitle: profile.roleTitle || 'สมาชิก UniSociety',
+        followerSummary: profile.followerSummary,
+        avatarUrl: profile.avatarUrl,
+        verified: true,
+        verifiedMethod: profile.verifiedMethod,
+        kycBadge: profile.kycBadge,
+        piUsername: profile.piUsername,
+        verifiedAt: profile.verifiedAt || Date.now(),
+        verificationToken: sessionToken,
+        syncedFromTrustedDevice: true,
+      };
+      savePermanentVerifiedAccount(record);
+      saveVerificationMeta({
+        verificationToken: sessionToken,
+        kycBadge: profile.kycBadge,
+        piUsername: profile.piUsername,
+        trustTier:
+          profile.kycBadge === 'verify' ? 'pi_kyc_verified' : 'liveness_verified_pending_kyc',
+        verifiedAt: profile.verifiedAt || Date.now(),
+        verifiedVia: 'one_tap_device_approve',
+      });
+      setVerifiedAccount(record);
+    },
+    []
+  );
 
   // Publish signed-in user's Zero-PII public profile & KYC status to /publicProfiles/{uid}
   const syncPublicProfileNow = useCallback(async (): Promise<boolean> => {
     if (!authUser || !authUser.emailVerified || isFirestoreQuotaPaused()) return false;
-    return publishPublicProfile(authUser.uid, effectiveUser);
-  }, [authUser, effectiveUser]);
+    const bioText =
+      localProfileOverride?.bio ??
+      localProfileOverride?.intro?.bio ??
+      cloudProfile?.bio ??
+      loadOwnerProfileIntro(currentUserId).bio;
+    return publishPublicProfile(authUser.uid, effectiveUser, { bio: bioText });
+  }, [authUser, cloudProfile?.bio, currentUserId, effectiveUser, localProfileOverride]);
 
   useEffect(() => {
     if (!activeUid || isFirestoreQuotaPaused()) return;
     void syncPublicProfileNow();
   }, [activeUid, syncPublicProfileNow]);
+
+  // Run deferred TTL & LRU IndexedDB Smart Cache maintenance once on mount
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void runCacheMaintenance();
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   // Real-time Shared Community Feed, Stories, PopClips & Public Profiles (Firestore onSnapshot)
   useEffect(() => {
@@ -714,7 +877,24 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
       setPublicProfiles(records);
     });
 
-    const unsubGlobalPosts = subscribeGlobalPosts((records) => {
+    const unsubGlobalPosts = subscribeGlobalPosts((records, tombstonedIds = []) => {
+      // Tombstone Deletion Enforcement: immediately purge tombstoned posts + IndexedDB chunks on every device
+      if (tombstonedIds.length > 0) {
+        const tombSet = new Set(tombstonedIds);
+        tombstonedIds.forEach((deadId) => {
+          void purgeChunksByEntityId(deadId);
+          void deleteLocalVideoBlob(deadId);
+        });
+        setPosts((prev) => {
+          const hadAny = prev.some((p) => tombSet.has(p.id));
+          if (!hadAny) return prev;
+          const filtered = prev.filter((p) => !tombSet.has(p.id));
+          postsRef.current = filtered;
+          saveFeedPostsToStorage(filtered);
+          return filtered;
+        });
+      }
+
       setGlobalPostsCount(records.length);
       const nextGlobalIds = new Set<string>();
       records.forEach((r) => {
@@ -1017,6 +1197,148 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
     },
     [authUser, ensureParentUserDoc]
+  );
+
+  // Save editable Display Name + Bio / Intro to localStorage AND Firestore (/users/{uid} + /publicProfiles/{uid})
+  const updateUserProfileIdentity = useCallback(
+    async (patch: {
+      displayName?: string;
+      roleTitle?: string;
+      bio?: string;
+      intro?: ProfileIntroDetails;
+    }): Promise<boolean> => {
+      const cleanName =
+        typeof patch.displayName === 'string' && patch.displayName.trim()
+          ? patch.displayName.trim().slice(0, 120)
+          : undefined;
+      const cleanRole =
+        typeof patch.roleTitle === 'string' && patch.roleTitle.trim()
+          ? patch.roleTitle.trim().slice(0, 160)
+          : undefined;
+      const cleanBio =
+        typeof patch.bio === 'string'
+          ? patch.bio.trim().slice(0, 200)
+          : typeof patch.intro?.bio === 'string'
+            ? patch.intro.bio.trim().slice(0, 200)
+            : undefined;
+
+      // 1. Optimistic local persistence (localStorage)
+      const nextOverride: LocalProfileIdentityOverride = {
+        ...localProfileOverride,
+        displayName: cleanName ?? localProfileOverride?.displayName,
+        roleTitle: cleanRole ?? localProfileOverride?.roleTitle,
+        bio: cleanBio !== undefined ? cleanBio : localProfileOverride?.bio,
+        intro: patch.intro ?? localProfileOverride?.intro,
+        updatedAt: Date.now(),
+      };
+      setLocalProfileOverride(nextOverride);
+      saveLocalProfileOverride(currentUserId, nextOverride);
+
+      if (patch.intro) {
+        saveOwnerProfileIntro(currentUserId, patch.intro);
+      } else if (cleanBio !== undefined) {
+        const currentIntro = loadOwnerProfileIntro(currentUserId);
+        saveOwnerProfileIntro(currentUserId, { ...currentIntro, bio: cleanBio });
+      }
+
+      // Sync local permanent verifiedAccount record if present so header/profile stay 100% consistent
+      if (verifiedAccount && (cleanName || cleanRole)) {
+        const updatedAcc: VerifiedAccountRecord = {
+          ...verifiedAccount,
+          displayName: cleanName ?? verifiedAccount.displayName,
+          roleTitle: cleanRole ?? verifiedAccount.roleTitle,
+        };
+        savePermanentVerifiedAccount(updatedAcc);
+        setVerifiedAccount(updatedAcc);
+      }
+
+      // Update in-memory cloudProfile optimistically
+      setCloudProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              displayName: cleanName ?? prev.displayName,
+              roleTitle: cleanRole ?? prev.roleTitle,
+              bio: cleanBio !== undefined ? cleanBio : prev.bio,
+              intro: patch.intro ?? prev.intro,
+            }
+          : prev
+      );
+
+      // 2. Real Firestore sync (/users/{uid} + /publicProfiles/{uid}), or enqueue for offline flush
+      const canWriteCloud = Boolean(
+        authUser &&
+          authUser.emailVerified &&
+          !isFirestoreQuotaPaused() &&
+          (typeof navigator === 'undefined' || navigator.onLine)
+      );
+
+      if (!canWriteCloud) {
+        uniSocietyMeshHub.enqueueOfflineAction(
+          'profile_update',
+          { entityId: currentUserId, zeroPii: true },
+          {
+            displayName: cleanName,
+            roleTitle: cleanRole,
+            bio: cleanBio,
+            intro: patch.intro,
+          }
+        );
+        return false;
+      }
+
+      try {
+        const cloudFields: Partial<Omit<CloudUserProfileDoc, 'ownerId' | 'kycStatus'>> = {};
+        if (cleanName) cloudFields.displayName = cleanName;
+        if (cleanRole) cloudFields.roleTitle = cleanRole;
+        if (cleanBio !== undefined) cloudFields.bio = cleanBio;
+        if (patch.intro) {
+          cloudFields.intro = {
+            bio: (patch.intro.bio || '').slice(0, 200),
+            work: (patch.intro.work || '').slice(0, 120),
+            education: (patch.intro.education || '').slice(0, 120),
+            currentCity: (patch.intro.currentCity || '').slice(0, 80),
+            hometown: (patch.intro.hometown || '').slice(0, 80),
+            relationship: (patch.intro.relationship || '').slice(0, 60),
+            website: (patch.intro.website || '').slice(0, 160),
+            joinedDate: (patch.intro.joinedDate || '').slice(0, 60),
+            hobbies: Array.isArray(patch.intro.hobbies)
+              ? patch.intro.hobbies.slice(0, 8).map((h) => String(h).slice(0, 48))
+              : [],
+          };
+        }
+        if (Object.keys(cloudFields).length > 0) {
+          await updateCloudProfileFields(cloudFields);
+        }
+        const nextIdentity: UserIdentity = {
+          ...effectiveUser,
+          displayName: cleanName ?? effectiveUser.displayName,
+          roleTitle: cleanRole ?? effectiveUser.roleTitle,
+        };
+        const pubOk = await publishPublicProfile(authUser!.uid, nextIdentity, { bio: cleanBio });
+        return pubOk;
+      } catch {
+        uniSocietyMeshHub.enqueueOfflineAction(
+          'profile_update',
+          { entityId: currentUserId, zeroPii: true },
+          {
+            displayName: cleanName,
+            roleTitle: cleanRole,
+            bio: cleanBio,
+            intro: patch.intro,
+          }
+        );
+        return false;
+      }
+    },
+    [
+      authUser,
+      currentUserId,
+      effectiveUser,
+      localProfileOverride,
+      updateCloudProfileFields,
+      verifiedAccount,
+    ]
   );
 
   // Helper: upload real video binary chunks (up to 8 MB) into /users/{uid}/mediaChunks/{chunkId}
@@ -1434,10 +1756,24 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const syncPostToCloud = useCallback(
     async (
       post: FeedPost,
-      status: 'active' | 'archived' | 'trashed',
-      meta?: { archivedAtMs?: number; trashedAtMs?: number }
+      status: 'active' | 'archived' | 'trashed' | 'deleted',
+      meta?: { archivedAtMs?: number; trashedAtMs?: number; deletedAtMs?: number }
     ): Promise<boolean> => {
-      if (!authUser || !authUser.emailVerified || isFirestoreQuotaPaused()) return false;
+      if (
+        !authUser ||
+        !authUser.emailVerified ||
+        isFirestoreQuotaPaused() ||
+        (typeof navigator !== 'undefined' && !navigator.onLine)
+      ) {
+        if (!SEED_POST_IDS.has(post.id)) {
+          uniSocietyMeshHub.enqueueOfflineAction(
+            status === 'deleted' ? 'post_tombstone' : 'post_upsert',
+            { entityId: post.id, status, zeroPii: true },
+            { postId: post.id, post, status, meta }
+          );
+        }
+        return false;
+      }
       const ok = await ensureParentUserDoc(authUser);
       if (!ok) return false;
 
@@ -1490,6 +1826,9 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
           if (typeof meta?.trashedAtMs === 'number') {
             updatePayload.trashedAtMs = meta.trashedAtMs;
           }
+          if (typeof meta?.deletedAtMs === 'number') {
+            updatePayload.deletedAtMs = meta.deletedAtMs;
+          }
           await updateDoc(docRef, updatePayload);
         } else {
           const createPayload: Record<string, unknown> = stripUndefinedDeep({
@@ -1499,6 +1838,7 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
             createdAtMs,
             archivedAtMs: meta?.archivedAtMs,
             trashedAtMs: meta?.trashedAtMs,
+            deletedAtMs: meta?.deletedAtMs,
             payload: prepared,
           });
           await setDoc(docRef, {
@@ -1513,8 +1853,8 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
         if (!SEED_POST_IDS.has(post.id)) {
           if (status === 'active' && isOwnPost(post)) {
             void publishGlobalPost(uid, prepared);
-          } else if (status === 'archived' || status === 'trashed') {
-            void deleteGlobalPost(uid, post.id);
+          } else if (status === 'archived' || status === 'trashed' || status === 'deleted') {
+            void tombstoneGlobalPost(uid, post.id, meta?.deletedAtMs ?? Date.now());
           }
         }
         return true;
@@ -1938,9 +2278,15 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
         const seenActivePostIds = new Set<string>();
         const seenArchivedPostIds = new Set<string>();
         for (const entry of cloudDocs) {
-          const postId = entry.payload?.id;
+          const postId = entry.payload?.id || entry.postId;
           if (!postId) continue;
           cloudHandledIds.add(postId);
+          if (entry.status === 'deleted') {
+            // Tombstone cleanup: immediately purge any lingering local chunks for deleted posts
+            void purgeChunksByEntityId(postId);
+            void deleteLocalVideoBlob(postId);
+            continue;
+          }
           if (entry.status === 'active' && !hiddenSeedPostsRef.current.has(postId)) {
             if (!seenActivePostIds.has(postId)) {
               seenActivePostIds.add(postId);
@@ -2425,6 +2771,27 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
       postsRef.current = next;
       setPosts(next);
       saveFeedPostsToStorage(next);
+
+      // Stage 1: Real IndexedDB Smart Cache persistence (Base64 chunks <= 8 MB) + background fan-out
+      const mediaItems: Array<{ key: string; url: string }> = [];
+      for (const m of post.media ?? []) {
+        if (m.url) {
+          mediaItems.push({ key: m.id, url: m.url });
+        }
+      }
+      if (mediaItems.length === 0 && post.uploadedMediaUrl) {
+        mediaItems.push({ key: 'uploaded', url: post.uploadedMediaUrl });
+      }
+      if (mediaItems.length > 0) {
+        void uniSocietyMeshHub.stageBackgroundSync({
+          entityId: post.id,
+          actionType: 'post_upsert',
+          source: post.origin === 'profile' ? 'profile' : 'feed',
+          mediaItems,
+          isPublic: post.privacy !== 'only-me',
+        });
+      }
+
       return syncPostToCloud(post, 'active');
     },
     [syncPostToCloud]
@@ -2526,12 +2893,16 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const trashPost = useCallback(
     (post: FeedPost) => {
+      const deletedAt = Date.now();
       movePostToTrashStorage(post);
       setPosts((prev) => {
         const next = prev.filter((p) => p.id !== post.id);
         saveFeedPostsToStorage(next);
         return next;
       });
+
+      // Immediately purge local IndexedDB chunks & broadcast Tombstone to any external RELAY_NODES
+      void uniSocietyMeshHub.broadcastTombstone(post.id, deletedAt);
 
       if (SEED_POST_IDS.has(post.id)) {
         hiddenSeedPostsRef.current.add(post.id);
@@ -2541,21 +2912,19 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
         return;
       }
 
-      if (authUser && authUser.emailVerified && !isFirestoreQuotaPaused()) {
+      if (authUser && authUser.emailVerified && !isFirestoreQuotaPaused() && navigator.onLine) {
         const uid = authUser.uid;
-        const docId = sanitizeFirestoreDocId(post.id, 'post');
-        const docPath = `users/${uid}/posts/${docId}`;
-        void deleteDoc(doc(db, 'users', uid, 'posts', docId))
-          .then(() => {
-            knownPostDocIdsRef.current.delete(docId);
-          })
-          .catch((error) => {
-            logFirestoreError(error, OperationType.DELETE, docPath);
-          });
-        void deleteGlobalPost(uid, post.id);
+        void syncPostToCloud(post, 'deleted', { deletedAtMs: deletedAt });
+        void tombstoneGlobalPost(uid, post.id, deletedAt);
+      } else {
+        uniSocietyMeshHub.enqueueOfflineAction(
+          'post_tombstone',
+          { entityId: post.id, status: 'deleted', deletedAt, zeroPii: true },
+          { postId: post.id, post, deletedAt }
+        );
       }
     },
-    [authUser, updateCloudProfileFields]
+    [authUser, syncPostToCloud, updateCloudProfileFields]
   );
 
   const restoreTrashedPost = useCallback(
@@ -2583,9 +2952,13 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const deleteArchivedPostPermanently = useCallback(
     (postId: string) => {
+      const deletedAt = Date.now();
       const target = archivedPostsRef.current.find((entry) => entry.post.id === postId);
       const nextArchive = removePostFromArchiveStorage(postId);
       setArchivedPosts(nextArchive);
+
+      // Immediately purge all IndexedDB chunks & broadcast Tombstone across relays
+      void uniSocietyMeshHub.broadcastTombstone(postId, deletedAt);
 
       if (target) {
         movePostToTrashStorage(target.post);
@@ -2604,27 +2977,27 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
         return;
       }
 
-      if (authUser && authUser.emailVerified && !isFirestoreQuotaPaused()) {
+      if (authUser && authUser.emailVerified && !isFirestoreQuotaPaused() && navigator.onLine) {
         const uid = authUser.uid;
-        const docId = sanitizeFirestoreDocId(postId, 'post');
-        const docPath = `users/${uid}/posts/${docId}`;
-        void deleteDoc(doc(db, 'users', uid, 'posts', docId))
-          .then(() => {
-            knownPostDocIdsRef.current.delete(docId);
-          })
-          .catch((error) => {
-            logFirestoreError(error, OperationType.DELETE, docPath);
-          });
-        void deleteGlobalPost(uid, postId);
+        if (target?.post) {
+          void syncPostToCloud(target.post, 'deleted', { deletedAtMs: deletedAt });
+        }
+        void tombstoneGlobalPost(uid, postId, deletedAt);
 
         (target?.post.media ?? []).forEach((m) => {
           if (m.kind === 'video' && m.cloudVideoId && m.cloudVideoChunks) {
             void deleteCloudVideoChunks(uid, m.cloudVideoId, m.cloudVideoChunks);
           }
         });
+      } else {
+        uniSocietyMeshHub.enqueueOfflineAction(
+          'post_tombstone',
+          { entityId: postId, status: 'deleted', deletedAt, zeroPii: true },
+          { postId, post: target?.post, deletedAt }
+        );
       }
     },
-    [authUser, deleteCloudVideoChunks, updateCloudProfileFields]
+    [authUser, deleteCloudVideoChunks, syncPostToCloud, updateCloudProfileFields]
   );
 
   // Stories actions
@@ -2647,6 +3020,15 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
         return next;
       });
       stamped.forEach((story) => {
+        if (story.mediaUrl) {
+          void uniSocietyMeshHub.stageBackgroundSync({
+            entityId: story.id,
+            actionType: 'story_upsert',
+            source: 'story',
+            mediaItems: [{ key: 'media', url: story.mediaUrl }],
+            isPublic: !story.privacy || story.privacy === 'public',
+          });
+        }
         if (story.mediaKind === 'video' && story.mediaUrl?.startsWith('blob:')) {
           const blobUrl = story.mediaUrl;
           void fetch(blobUrl)
@@ -2786,6 +3168,15 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
         savePopClipsToStorage(next);
         return next;
       });
+      if (clip.mediaUrl) {
+        void uniSocietyMeshHub.stageBackgroundSync({
+          entityId: clip.id,
+          actionType: 'clip_upsert',
+          source: 'popclip',
+          mediaItems: [{ key: 'media', url: clip.mediaUrl }],
+          isPublic: true,
+        });
+      }
       void syncClipToCloud(clip);
     },
     [syncClipToCloud]
@@ -2909,6 +3300,51 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [activeUid, updateGalleryStore]
   );
 
+  // Register real Firestore handlers for UniSocietyMeshHub offline queue flush
+  useEffect(() => {
+    uniSocietyMeshHub.registerFirestoreHandlers({
+      onPostUpsert: async (payload) => {
+        const post = payload.post as FeedPost | undefined;
+        const status =
+          (payload.status as 'active' | 'archived' | 'trashed' | 'deleted' | undefined) ?? 'active';
+        if (!post || !authUser || !authUser.emailVerified) return false;
+        return syncPostToCloud(post, status);
+      },
+      onPostTombstone: async (payload) => {
+        const postId = typeof payload.postId === 'string' ? payload.postId : '';
+        const post = payload.post as FeedPost | undefined;
+        const deletedAt =
+          typeof payload.deletedAt === 'number' ? payload.deletedAt : Date.now();
+        if (!postId || !authUser || !authUser.emailVerified) return false;
+        if (post) {
+          await syncPostToCloud(post, 'deleted', { deletedAtMs: deletedAt });
+        }
+        return tombstoneGlobalPost(authUser.uid, postId, deletedAt);
+      },
+      onProfileUpdate: async (payload) => {
+        if (!authUser || !authUser.emailVerified) return false;
+        return updateUserProfileIdentity({
+          displayName: typeof payload.displayName === 'string' ? payload.displayName : undefined,
+          roleTitle: typeof payload.roleTitle === 'string' ? payload.roleTitle : undefined,
+          bio: typeof payload.bio === 'string' ? payload.bio : undefined,
+          intro: payload.intro as ProfileIntroDetails | undefined,
+        });
+      },
+      onStoryUpsert: async (payload) => {
+        const story = payload.story as FeedStoryItem | undefined;
+        if (!story || !authUser || !authUser.emailVerified) return false;
+        await syncStoryToCloud(story, 'active');
+        return true;
+      },
+      onClipUpsert: async (payload) => {
+        const clip = payload.clip as FeedPopClipItem | undefined;
+        if (!clip || !authUser || !authUser.emailVerified) return false;
+        await syncClipToCloud(clip);
+        return true;
+      },
+    });
+  }, [authUser, syncClipToCloud, syncPostToCloud, syncStoryToCloud, updateUserProfileIdentity]);
+
   const value = useMemo<AccountSyncContextValue>(
     () => ({
       authReady,
@@ -2921,11 +3357,14 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
       signOutAccount,
       currentUserId,
       effectiveUser,
+      verifiedAccount,
+      applyApprovedDeviceProfile,
       coverPhotoUrl,
       isOwnPost,
       publicProfiles,
       globalPostsCount,
       syncPublicProfileNow,
+      updateUserProfileIdentity,
       posts,
       archivedPosts,
       setPostsSynced,
@@ -2963,11 +3402,14 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
       signOutAccount,
       currentUserId,
       effectiveUser,
+      verifiedAccount,
+      applyApprovedDeviceProfile,
       coverPhotoUrl,
       isOwnPost,
       publicProfiles,
       globalPostsCount,
       syncPublicProfileNow,
+      updateUserProfileIdentity,
       posts,
       archivedPosts,
       setPostsSynced,

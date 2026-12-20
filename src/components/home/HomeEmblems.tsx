@@ -1,47 +1,19 @@
 import React from 'react';
 
 /**
- * Metallic gold sculpted "U" emblem with orbital swoosh for UniSociety header.
+ * Official diamond-gold 3D "U" emblem with orbital swoosh (transparent seamless PNG)
+ * for UniSociety header, sidebar, login, and preview surfaces.
  */
 export const UniSocietyLogoMark: React.FC<{ className?: string }> = ({
-  className = 'w-9 h-8',
+  className = 'w-9 h-9',
 }) => (
-  <svg viewBox="0 0 48 40" fill="none" className={className} aria-hidden="true">
-    <defs>
-      <linearGradient id="uniGold" x1="4" y1="2" x2="44" y2="38" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#FFF0B8" />
-        <stop offset="45%" stopColor="#DEC06B" />
-        <stop offset="100%" stopColor="#9E741E" />
-      </linearGradient>
-    </defs>
-    {/* Orbital golden ribbon */}
-    <path
-      d="M5 24C4 16 14 10 26 11C37 12 45 17 43 23C41 29 31 33 19 32C11 31 6 28 5 24Z"
-      stroke="url(#uniGold)"
-      strokeWidth="2.2"
-      strokeLinecap="round"
-      opacity="0.88"
-    />
-    {/* Sculpted U body */}
-    <path
-      d="M14 7V21.5C14 27.2 18.2 31.2 24 31.2C29.8 31.2 34 27.2 34 21.5V7"
-      stroke="url(#uniGold)"
-      strokeWidth="5.2"
-      strokeLinecap="round"
-    />
-    {/* Inner highlight accent */}
-    <path
-      d="M16.5 9V21C16.5 25.2 19.6 28.4 24 28.4C28.4 28.4 31.5 25.2 31.5 21V9"
-      stroke="#FFF7D6"
-      strokeWidth="1.2"
-      strokeLinecap="round"
-      opacity="0.65"
-    />
-    {/* Subtle metallic sparkles */}
-    <circle cx="9.5" cy="12" r="1.5" fill="#FBE8A4" />
-    <circle cx="40.5" cy="13.5" r="1.3" fill="#FBE8A4" />
-    <path d="M36 4L37 6.8L39.8 7.8L37 8.8L36 11.6L35 8.8L32.2 7.8L35 6.8L36 4Z" fill="#FBE8A4" />
-  </svg>
+  <img
+    src="/unisociety-logo-mark.png"
+    alt=""
+    aria-hidden="true"
+    draggable={false}
+    className={`${className} object-contain select-none pointer-events-none drop-shadow-[0_1px_6px_rgba(212,175,55,0.42)]`}
+  />
 );
 
 /**

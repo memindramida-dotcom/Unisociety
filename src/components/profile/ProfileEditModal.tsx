@@ -20,7 +20,7 @@ interface ProfileEditModalProps {
   coverUrl?: string;
   intro: ProfileIntroDetails;
   onClose: () => void;
-  onSave: (nextIntro: ProfileIntroDetails) => void;
+  onSave: (nextIntro: ProfileIntroDetails, nextDisplayName?: string) => void;
   onPickAvatar: () => void;
   onPickCover: () => void;
 }
@@ -37,14 +37,16 @@ export const ProfileEditModal: React.FC<ProfileEditModalProps> = ({
   onPickCover,
 }) => {
   const [draft, setDraft] = useState<ProfileIntroDetails>(intro);
+  const [displayNameDraft, setDisplayNameDraft] = useState<string>(displayName);
   const [hobbyInput, setHobbyInput] = useState('');
 
   useEffect(() => {
     if (open) {
       setDraft(intro);
+      setDisplayNameDraft(displayName);
       setHobbyInput('');
     }
-  }, [open, intro]);
+  }, [open, intro, displayName]);
 
   useEffect(() => {
     if (!open) return;
@@ -70,16 +72,20 @@ export const ProfileEditModal: React.FC<ProfileEditModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onSave({
-      ...draft,
-      bio: draft.bio.trim(),
-      work: draft.work.trim(),
-      education: draft.education.trim(),
-      currentCity: draft.currentCity.trim(),
-      hometown: draft.hometown.trim(),
-      relationship: draft.relationship.trim(),
-      website: draft.website.trim(),
-    });
+    const cleanName = displayNameDraft.trim().slice(0, 120);
+    onSave(
+      {
+        ...draft,
+        bio: draft.bio.trim(),
+        work: draft.work.trim(),
+        education: draft.education.trim(),
+        currentCity: draft.currentCity.trim(),
+        hometown: draft.hometown.trim(),
+        relationship: draft.relationship.trim(),
+        website: draft.website.trim(),
+      },
+      cleanName || displayName
+    );
     onClose();
   };
 
@@ -182,6 +188,33 @@ export const ProfileEditModal: React.FC<ProfileEditModalProps> = ({
                 </span>
               </span>
             </button>
+          </div>
+
+          <hr className="border-[#F3DFE4]" />
+
+          {/* 2.5 Display Name */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="profile-edit-display-name"
+                className="text-sm sm:text-base font-extrabold text-[#1B4332]"
+              >
+                ชื่อที่แสดง (Display Name)
+              </label>
+              <span className="text-[11px] font-semibold text-[#5C7468] tabular-nums">
+                {displayNameDraft.length}/120
+              </span>
+            </div>
+            <input
+              id="profile-edit-display-name"
+              type="text"
+              required
+              maxLength={120}
+              value={displayNameDraft}
+              onChange={(e) => setDisplayNameDraft(e.target.value)}
+              placeholder="กรอกชื่อโปรไฟล์ของคุณ..."
+              className="w-full px-3.5 py-2.5 rounded-2xl bg-[#FDF2F4] border border-[#EED0D6] text-sm font-semibold text-[#1B4332] placeholder:text-[#7A9086] focus:outline-none focus:border-[#D4AF37]"
+            />
           </div>
 
           <hr className="border-[#F3DFE4]" />

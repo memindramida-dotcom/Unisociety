@@ -37,22 +37,30 @@ import { PinkTikkyNavigatorProvider } from './context/PinkTikkyNavigatorContext'
 import { stopAllFeedAndEmbeddedMedia } from './utils/singleAudioManager';
 import { PagesAndGroupsHub } from './components/community/PagesAndGroupsHub';
 import {
+  clearJustAcceptedFlag,
   dispatchLegalGateWarning,
   isLegalConsentAccepted,
+  markLegalConsentAccepted,
 } from './services/PinkTikkyCompanionLifecycle';
 import { PWAInstallHubBanner } from './components/pwa/PWAInstallHubBanner';
 import {
   FaceLivenessModal,
   HUMAN_VERIFIED_EVENT,
   isHumanVerified,
+  setHumanVerified,
 } from './components/FaceLivenessModal';
 import { EntryChoiceModal } from './components/EntryChoiceModal';
+import { OneTapApproveNotificationModal } from './components/OneTapApproveNotificationModal';
 import {
   getStoredPiSession,
   subscribePiSession,
   type PiUserSession,
 } from './utils/piIntegration';
 import { updateLiveSystemContext } from './utils/liveSystemContext';
+import {
+  getPermanentVerifiedAccount,
+  type SyncedAccountProfile,
+} from './utils/mobileVerifyClient';
 
 const NAV_SESSION_STORAGE_KEY = 'unisociety_nav_state_v1';
 const VALID_SCREENS: ReadonlySet<AppScreenId> = new Set<AppScreenId>([
@@ -94,7 +102,8 @@ const readPersistedNavState = (): { screen: AppScreenId; route: PopSocialRouteId
 };
 
 const UniSocietyAppShell: React.FC = () => {
-  const { effectiveUser, syncPublicProfileNow } = useAccountSync();
+  const { effectiveUser, verifiedAccount, applyApprovedDeviceProfile, syncPublicProfileNow } =
+    useAccountSync();
   const { appLang, setAppLang } = useAppLanguage();
   const {
     voiceModalOpen,
@@ -119,18 +128,29 @@ const UniSocietyAppShell: React.FC = () => {
   const [piSession, setPiSession] = useState<PiUserSession | null>(() => getStoredPiSession());
   const [humanVerified, setHumanVerifiedState] = useState<boolean>(() => isHumanVerified());
   const isRealVerifiedPi = Boolean(piSession?.username && piSession.verified && !piSession.isFallback);
-  const hasVerifiedAccess = Boolean(isRealVerifiedPi || humanVerified);
+  const hasVerifiedAccess = Boolean(
+    isRealVerifiedPi ||
+      humanVerified ||
+      verifiedAccount?.verified ||
+      effectiveUser.kycStatus === 'verified'
+  );
 
-  // Show clean 2-option EntryChoiceModal over Home on first visit (never force face scan on app open)
-  const [entryChoiceOpen, setEntryChoiceOpen] = useState<boolean>(() => {
+  const initialHasVerified = React.useMemo(() => {
     const storedPi = getStoredPiSession();
     const realPi = Boolean(storedPi?.username && storedPi.verified && !storedPi.isFallback);
-    return !(realPi || isHumanVerified());
-  });
+    const permanent = Boolean(getPermanentVerifiedAccount()?.verified);
+    return Boolean(realPi || isHumanVerified() || permanent);
+  }, []);
+
+  // Show Facebook-simple EntryChoiceModal only when the user has not yet verified on this browser
+  const [entryChoiceOpen, setEntryChoiceOpen] = useState<boolean>(() => !initialHasVerified);
   const [livenessModalState, setLivenessModalState] = useState<{
     open: boolean;
     source: 'entry' | 'profile';
-  }>({ open: false, source: 'entry' });
+  }>({
+    open: false,
+    source: 'entry',
+  });
   const pendingEntryActionRef = React.useRef<(() => void) | null>(null);
 
   React.useEffect(() => {
@@ -163,8 +183,26 @@ const UniSocietyAppShell: React.FC = () => {
 
   const handlePiEntrySuccess = (session: PiUserSession) => {
     setPiSession(session);
+    setHumanVerified(true);
+    setHumanVerifiedState(true);
     setEntryChoiceOpen(false);
     setLivenessModalState({ open: false, source: 'entry' });
+    void syncPublicProfileNow();
+    runPendingOrEnterPopSocial();
+  };
+
+  const handleOneTapApproveLoginSuccess = (
+    profile: SyncedAccountProfile,
+    sessionToken: string
+  ) => {
+    applyApprovedDeviceProfile(profile, sessionToken);
+    setHumanVerified(true);
+    setHumanVerifiedState(true);
+    markLegalConsentAccepted();
+    clearJustAcceptedFlag();
+    setEntryChoiceOpen(false);
+    setLivenessModalState({ open: false, source: 'entry' });
+    updateLiveSystemContext({ kycStatus: 'verified' });
     void syncPublicProfileNow();
     runPendingOrEnterPopSocial();
   };
@@ -518,6 +556,7 @@ const UniSocietyAppShell: React.FC = () => {
           {/* Pink Tikky 3-Stage Voice-First Onboarding, Legal Gatekeeping & Timezone Greeting (Zero Home Popups) */}
           <PinkTikkyCompanionOverlay
             activeScreen={activeScreen}
+            entryGateOpen={entryChoiceOpen && !hasVerifiedAccess}
             onNavigateHome={handleBackToHome}
             onOpenLegal={handleOpenLegal}
             onOpenPillar={handleOpenPillar}
@@ -540,10 +579,11 @@ const UniSocietyAppShell: React.FC = () => {
         </>
       )}
 
-      {/* Clean 2-Option Entry Choice Modal (Pi Network Login vs Human-First Face Scan) */}
+      {/* Facebook-Simple Entry Modal (One-Tap Approve + One-Time Pi / Mobile Verification, Zero QR) */}
       {entryChoiceOpen && !hasVerifiedAccess && !livenessModalState.open && (
         <EntryChoiceModal
           onPiLoginSuccess={handlePiEntrySuccess}
+          onOneTapApproveSuccess={handleOneTapApproveLoginSuccess}
           onSelectHumanFirst={() => {
             setEntryChoiceOpen(false);
             setLivenessModalState({ open: true, source: 'entry' });
@@ -555,7 +595,7 @@ const UniSocietyAppShell: React.FC = () => {
         />
       )}
 
-      {/* Lightweight On-Device Face Liveness Modal (General Users OR Single Re-Scan Trigger in My Profile) */}
+      {/* Mobile-Only One-Time 3D Face Liveness Modal (Never forces re-scan once verified = true) */}
       {livenessModalState.open && (
         <FaceLivenessModal
           isMandatory={false}
@@ -569,6 +609,9 @@ const UniSocietyAppShell: React.FC = () => {
           }}
         />
       )}
+
+      {/* Global Facebook-Style One-Tap Approve Listener on Already-Logged-In Verified Devices */}
+      {hasVerifiedAccess && <OneTapApproveNotificationModal />}
     </>
   );
 };

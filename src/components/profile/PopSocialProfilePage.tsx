@@ -104,6 +104,7 @@ import {
   HUMAN_VERIFIED_EVENT,
   isHumanVerified,
 } from '../FaceLivenessModal';
+import { savePermanentVerifiedAccount } from '../../utils/mobileVerifyClient';
 
 interface PopSocialProfilePageProps {
   user: UserIdentity;
@@ -156,6 +157,7 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
   const {
     currentUserId,
     effectiveUser,
+    verifiedAccount,
     isOwnPost,
     isCloudSynced,
     posts,
@@ -172,6 +174,7 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     restoreArchivedPost,
     deleteArchivedPostPermanently,
     deleteSyncedProfilePhoto,
+    updateUserProfileIdentity,
   } = useAccountSync();
 
   // Determine whether we are viewing our own profile or another creator's profile (clicked from Feed / Friends)
@@ -296,6 +299,21 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     try {
       const result = await loginWithPi();
       setPiSession(result.user);
+      if (result.user.verified && !result.user.isFallback) {
+        savePermanentVerifiedAccount({
+          accountId: result.user.uid,
+          displayName: effectiveUser.displayName || `@${result.user.username}`,
+          roleTitle: effectiveUser.roleTitle || 'Pioneer สมาชิก UniSociety (Pi KYC Verified)',
+          followerSummary: effectiveUser.followerSummary,
+          avatarUrl: effectiveUser.avatarUrl,
+          verified: true,
+          verifiedMethod: 'pi_network',
+          kycBadge: 'verify',
+          piUsername: result.user.username,
+          verifiedAt: Date.now(),
+          verificationToken: `pi_verified_${result.user.uid}`,
+        });
+      }
       showNotice(`ยืนยันตัวตนผ่าน Pi แล้ว (@${result.user.username})`);
     } finally {
       setPiLoggingIn(false);
@@ -692,17 +710,26 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     [selectedAlbumId, visibleAlbums]
   );
 
-  // --- Save Owner Profile Intro / Inline Bio ---
-  const handleSaveOwnerIntro = (nextIntro: ProfileIntroDetails) => {
+  // --- Save Owner Profile Identity (displayName) + Intro / Inline Bio to localStorage & Firestore ---
+  const handleSaveOwnerIntro = (nextIntro: ProfileIntroDetails, nextDisplayName?: string) => {
     setOwnerIntro(nextIntro);
     saveOwnerProfileIntro(currentUserId, nextIntro);
-    showNotice('บันทึกข้อมูลโปรไฟล์เรียบร้อยแล้ว');
+    void updateUserProfileIdentity({
+      displayName: nextDisplayName,
+      bio: nextIntro.bio,
+      intro: nextIntro,
+    });
+    showNotice('บันทึกข้อมูลโปรไฟล์ลงเครื่องและคลาวด์เรียบร้อยแล้ว');
   };
 
   const handleSaveInlineBio = () => {
     const nextIntro = { ...ownerIntro, bio: inlineBioDraft.trim() };
     setOwnerIntro(nextIntro);
     saveOwnerProfileIntro(currentUserId, nextIntro);
+    void updateUserProfileIdentity({
+      bio: nextIntro.bio,
+      intro: nextIntro,
+    });
     setInlineBioEditing(false);
     showNotice('อัปเดตคำอธิบายตัวเองแล้ว');
   };
@@ -2191,15 +2218,24 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
                         />
                       </button>
                     </div>
-                    {onOpenFaceLiveness && (
-                      <button
-                        type="button"
-                        onClick={onOpenFaceLiveness}
-                        className="w-full min-h-[38px] px-3 rounded-xl bg-[#1B4332] hover:bg-[#133325] text-[#F7E3A3] border border-[#D4AF37]/80 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                      >
-                        <Camera className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
-                        <span>สแกนใบหน้ายืนยันตัวตน</span>
-                      </button>
+                    {humanVerified ||
+                    verifiedAccount?.verified ||
+                    (piSession?.verified && !piSession.isFallback) ? (
+                      <div className="w-full px-3 py-2 rounded-xl bg-[#E9F5EE] border border-[#D4AF37]/80 text-[11.5px] font-extrabold text-[#1B4332] flex items-center gap-1.5">
+                        <BadgeCheck className="w-4 h-4 text-[#1B4332] shrink-0" />
+                        <span>ยืนยันตัวตนถาวรแล้ว (ไม่ต้องสแกนใบหน้าซ้ำ)</span>
+                      </div>
+                    ) : (
+                      onOpenFaceLiveness && (
+                        <button
+                          type="button"
+                          onClick={onOpenFaceLiveness}
+                          className="w-full min-h-[38px] px-3 rounded-xl bg-[#1B4332] hover:bg-[#133325] text-[#F7E3A3] border border-[#D4AF37]/80 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <Camera className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
+                          <span>สแกนใบหน้ายืนยันตัวตน (ทำครั้งเดียวจบ)</span>
+                        </button>
+                      )
                     )}
                   </div>
                 )}
