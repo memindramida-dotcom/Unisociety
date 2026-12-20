@@ -1,0 +1,697 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Cinzel", "Noto Sans Thai", serif;
+  --font-editorial: "Noto Serif Thai", "Playfair Display", Georgia, serif;
+  --font-sans: "Noto Sans Thai", "Noto Sans", system-ui, -apple-system, sans-serif;
+
+  --color-pearl-blush: #fff5f6;
+  --color-pearl-ivory: #fffaf5;
+  --color-emerald-deep: #0e4d34;
+  --color-emerald-forest: #145f42;
+  --color-emerald-dark: #093523;
+  --color-gold-foil: #d4af37;
+  --color-gold-bright: #ecd282;
+  --color-gold-deep: #a67c24;
+  --color-gold-ink: #5c4311;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-pearl-blush);
+    color: #163125;
+    -webkit-tap-highlight-color: transparent;
+    scroll-behavior: smooth;
+  }
+
+  /* Dynamic Accessibility Text Scale */
+  html[data-text-scale="large"] {
+    font-size: 112.5%;
+  }
+
+  html[data-text-scale="xlarge"] {
+    font-size: 125%;
+  }
+
+  /* Enhanced contrast and clear outlines when Disability Assist Mode is active */
+  html[data-disability-mode="true"] button,
+  html[data-disability-mode="true"] a {
+    min-height: 46px;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: #fff5f6;
+    overflow-x: hidden;
+  }
+
+  /* Smart TV & Keyboard accessible focus ring */
+  :focus-visible {
+    outline: 3px solid #d4af37;
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* Pearl blush-pink backdrop with subtle champagne-gold geometric lattice */
+.popsocial-canvas {
+  background-color: #fff5f6;
+  background-image:
+    radial-gradient(circle at 12% 8%, rgba(255, 224, 229, 0.58) 0%, transparent 45%),
+    radial-gradient(circle at 88% 12%, rgba(238, 214, 152, 0.28) 0%, transparent 42%),
+    radial-gradient(circle at 50% 96%, rgba(212, 175, 55, 0.14) 0%, transparent 50%),
+    url("data:image/svg+xml,%3Csvg width='120' height='120' viewBox='0 0 120 120' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%23D4AF37' stroke-opacity='0.14' stroke-width='0.9'%3E%3Cpath d='M60 0 L120 60 L60 120 L0 60 Z'/%3E%3Cpath d='M60 22 L98 60 L60 98 L22 60 Z' stroke-opacity='0.09'/%3E%3Ccircle cx='60' cy='0' r='1.5' fill='%23D4AF37' fill-opacity='0.18'/%3E%3Ccircle cx='120' cy='60' r='1.5' fill='%23D4AF37' fill-opacity='0.18'/%3E%3Ccircle cx='60' cy='120' r='1.5' fill='%23D4AF37' fill-opacity='0.18'/%3E%3Ccircle cx='0' cy='60' r='1.5' fill='%23D4AF37' fill-opacity='0.18'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: auto, auto, auto, 120px 120px;
+}
+
+/* Frosted Pearl Glass surface with champagne-gold hairline border */
+.glass-pearl {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 252, 250, 0.9) 0%,
+    rgba(255, 245, 246, 0.84) 100%
+  );
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1.5px solid rgba(212, 175, 55, 0.52);
+  box-shadow:
+    0 10px 30px -12px rgba(108, 79, 26, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+/* Card surfaces matching the visual palette */
+.hub-card-mint {
+  background: linear-gradient(165deg, rgba(242, 251, 246, 0.95) 0%, rgba(226, 244, 234, 0.92) 100%);
+  border: 1.5px solid rgba(212, 175, 55, 0.56);
+  box-shadow:
+    0 12px 28px -14px rgba(14, 77, 52, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+.hub-card-blush {
+  background: linear-gradient(165deg, rgba(255, 245, 247, 0.96) 0%, rgba(253, 233, 237, 0.92) 100%);
+  border: 1.5px solid rgba(212, 175, 55, 0.56);
+  box-shadow:
+    0 12px 28px -14px rgba(148, 86, 98, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+.hub-card-emerald {
+  background: linear-gradient(155deg, #135d40 0%, #0e4d34 48%, #073020 100%);
+  border: 1.5px solid rgba(227, 195, 108, 0.8);
+  box-shadow:
+    0 16px 34px -14px rgba(9, 53, 35, 0.42),
+    inset 0 1px 0 rgba(244, 224, 160, 0.35);
+}
+
+.hub-card-ivory {
+  background: linear-gradient(165deg, rgba(255, 252, 244, 0.96) 0%, rgba(249, 239, 217, 0.92) 100%);
+  border: 1.5px solid rgba(212, 175, 55, 0.58);
+  box-shadow:
+    0 12px 28px -14px rgba(133, 98, 28, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.94);
+}
+
+/* Champagne metallic gold foil primary button */
+.btn-gold-foil {
+  background: linear-gradient(180deg, #ebd288 0%, #d4af37 52%, #b98d26 100%);
+  border: 1px solid #f5e2a6;
+  color: #103827;
+  box-shadow:
+    0 4px 12px -4px rgba(140, 100, 18, 0.42),
+    inset 0 1px 0 rgba(255, 249, 224, 0.72);
+}
+
+.btn-gold-foil:hover {
+  background: linear-gradient(180deg, #f2dd9a 0%, #dcb842 52%, #c2962c 100%);
+}
+
+.btn-gold-foil:active {
+  transform: translateY(1px);
+}
+
+/* Subtle metallic champagne pill button for assistive bar */
+.btn-champagne-soft {
+  background: linear-gradient(180deg, rgba(255, 253, 248, 0.96) 0%, rgba(248, 238, 220, 0.9) 100%);
+  border: 1px solid rgba(212, 175, 55, 0.52);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+.btn-champagne-soft:hover {
+  border-color: rgba(185, 141, 38, 0.85);
+  background: linear-gradient(180deg, rgba(255, 254, 251, 1) 0%, rgba(245, 231, 200, 0.95) 100%);
+}
+
+.btn-champagne-active {
+  background: linear-gradient(180deg, #0e4d34 0%, #0a3b27 100%);
+  border: 1px solid #d4af37;
+  color: #fdf6e3;
+  box-shadow: 0 4px 12px -4px rgba(14, 77, 52, 0.35);
+}
+
+/* Safe area utility for iOS/Android WebViews & Pi Browser */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+/* UniSociety Home Page — Soft Pearl Ivory & Blush Silk Marble Canvas */
+.unisociety-home-canvas {
+  background-color: #fbf5ee;
+  background-image:
+    radial-gradient(ellipse at 18% 12%, rgba(255, 255, 255, 0.92) 0%, transparent 48%),
+    radial-gradient(ellipse at 85% 24%, rgba(246, 224, 198, 0.45) 0%, transparent 50%),
+    radial-gradient(ellipse at 20% 78%, rgba(247, 232, 222, 0.55) 0%, transparent 52%),
+    radial-gradient(ellipse at 82% 86%, rgba(235, 212, 174, 0.36) 0%, transparent 48%),
+    linear-gradient(180deg, #fffdf9 0%, #faf3eb 52%, #f8f0e6 100%);
+}
+
+/* Home Floating Dark Emerald Header Pill with Metallic Gold Rim */
+.home-header-pill {
+  background: linear-gradient(180deg, #1b4332 0%, #143628 55%, #0f2c20 100%);
+  border: 2px solid #c9a54d;
+  box-shadow:
+    0 8px 20px -8px rgba(15, 44, 32, 0.45),
+    inset 0 1px 0 rgba(245, 224, 155, 0.35);
+}
+
+/* Home 4 Pillars Card: Deep Forest Emerald with Luminous Jade-Emerald Rim */
+.home-pillar-card {
+  background: linear-gradient(155deg, #0d5e43 0%, #0a4834 52%, #073325 100%);
+  border: 3px solid #1f9b73;
+  box-shadow:
+    0 12px 24px -10px rgba(7, 51, 37, 0.42),
+    inset 0 1px 0 rgba(126, 234, 192, 0.25),
+    inset 0 -10px 24px rgba(3, 24, 17, 0.35);
+}
+
+.home-pillar-card:hover {
+  border-color: #32b98d;
+  box-shadow:
+    0 16px 30px -10px rgba(7, 51, 37, 0.52),
+    0 0 0 1px rgba(212, 175, 55, 0.32),
+    inset 0 1px 0 rgba(145, 240, 204, 0.35);
+}
+
+/* Home Center Raised Gold Medallion for AI Concierge */
+.home-concierge-medallion {
+  background: radial-gradient(circle at 32% 28%, #f8e49e 0%, #dfb84e 46%, #b68923 100%);
+  border: 2.5px solid #f7e4a4;
+  box-shadow:
+    0 8px 22px -4px rgba(150, 108, 22, 0.62),
+    inset 0 2px 4px rgba(255, 252, 232, 0.72),
+    inset 0 -3px 6px rgba(114, 80, 12, 0.35);
+}
+
+/* Native momentum touch swipe scrolling for Stories & PopClips shelves (iOS/Android/Tablet) */
+.touch-scroll-x {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y;
+  scrollbar-width: none;
+}
+.touch-scroll-x::-webkit-scrollbar {
+  display: none;
+}
+
+/* Dedicated horizontal filmstrip strip inside full-screen viewers (prevents parent vertical swipe conflicts on mobile) */
+.touch-filmstrip-x {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x;
+  scrollbar-width: none;
+}
+.touch-filmstrip-x::-webkit-scrollbar {
+  display: none;
+}
+
+/* Dedicated vertical snap-scroll stage for PopClips reels on mobile (overrides root scroll-behavior: smooth so instant programmatic alignment never drifts) */
+.touch-reels-y {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  scroll-behavior: auto;
+  scrollbar-width: none;
+}
+.touch-reels-y::-webkit-scrollbar {
+  display: none;
+}
+
+/* Vivid, unmistakable Story Editor & Viewer visual effects */
+.story-fx-original {
+  filter: none;
+}
+.story-fx-warm-glow {
+  filter: brightness(1.08) contrast(1.08) saturate(1.42) sepia(0.28);
+}
+.story-fx-pastel-blush {
+  filter: brightness(1.1) contrast(0.95) saturate(1.32) hue-rotate(-14deg);
+}
+.story-fx-emerald-vivid {
+  filter: contrast(1.18) saturate(1.55) hue-rotate(8deg) brightness(1.03);
+}
+.story-fx-vintage-film {
+  filter: sepia(0.58) contrast(1.12) brightness(0.96) saturate(0.88);
+}
+.story-fx-golden-hour {
+  filter: brightness(1.12) contrast(1.1) saturate(1.65) sepia(0.35);
+}
+.story-fx-mono-classic {
+  filter: grayscale(1) contrast(1.25) brightness(1.04);
+}
+.story-fx-dream-sparkle {
+  filter: brightness(1.12) contrast(1.06) saturate(1.38);
+}
+
+/* Auto Photo-Beat Motion: GPU-accelerated Ken Burns & gentle crossfade */
+@keyframes photoBeatZoomIn {
+  0% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  100% {
+    transform: scale(1.09) translate3d(0, -1.2%, 0);
+  }
+}
+
+@keyframes photoBeatZoomOut {
+  0% {
+    transform: scale(1.09) translate3d(0, -1%, 0);
+  }
+  100% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes photoBeatPanLeft {
+  0% {
+    transform: scale(1.07) translate3d(2%, 0, 0);
+  }
+  100% {
+    transform: scale(1.07) translate3d(-2%, -0.8%, 0);
+  }
+}
+
+@keyframes photoBeatPanRight {
+  0% {
+    transform: scale(1.07) translate3d(-2%, -0.8%, 0);
+  }
+  100% {
+    transform: scale(1.07) translate3d(2%, 0, 0);
+  }
+}
+
+@keyframes photoBeatFadeSlide {
+  0% {
+    opacity: 0.15;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.photo-beat-zoom-in {
+  animation: photoBeatZoomIn var(--photo-beat-dur, 4s) ease-out forwards;
+}
+
+.photo-beat-zoom-out {
+  animation: photoBeatZoomOut var(--photo-beat-dur, 4s) ease-out forwards;
+}
+
+.photo-beat-pan-left {
+  animation: photoBeatPanLeft var(--photo-beat-dur, 4s) ease-in-out forwards;
+}
+
+.photo-beat-pan-right {
+  animation: photoBeatPanRight var(--photo-beat-dur, 4s) ease-in-out forwards;
+}
+
+.photo-beat-enter {
+  animation: photoBeatFadeSlide 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.photo-beat-paused {
+  animation-play-state: paused !important;
+}
+
+/* Translucent Music Overlay Scrubber — ultra-slim glass track with crisp champagne thumb */
+.music-overlay-scrubber {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+
+.music-overlay-scrubber::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+}
+
+.music-overlay-scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: #f6e09a;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  margin-top: -4.5px;
+  cursor: pointer;
+}
+
+.music-overlay-scrubber::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: #f6e09a;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+}
+
+/* Minimalist Feed Music Marquee — seamless infinite GPU scroll with whisper-soft edge fade */
+@keyframes feedMusicMarquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.feed-music-marquee-mask {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 5%,
+    #000 92%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 5%,
+    #000 92%,
+    transparent 100%
+  );
+}
+
+.feed-music-marquee-track {
+  display: inline-flex;
+  align-items: center;
+  width: max-content;
+  will-change: transform;
+  animation: feedMusicMarquee 13s linear infinite;
+}
+
+/* PopSocial Messenger Sticker & Animated Emoji Keyframes */
+@keyframes heartPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.45) translateY(10px);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(1.12) translateY(-4px);
+  }
+  78% {
+    transform: scale(0.95) translateY(1px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes bounceEmoji {
+  0% {
+    opacity: 0;
+    transform: scale(0.5) translateY(8px);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1.16) translateY(-10px);
+  }
+  65% {
+    transform: scale(0.94) translateY(2px);
+  }
+  82% {
+    transform: scale(1.06) translateY(-4px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes tikkySway {
+  0%, 100% {
+    transform: rotate(-3deg) translateY(0px);
+  }
+  50% {
+    transform: rotate(3deg) translateY(-3px);
+  }
+}
+
+.animate-heart-pop {
+  animation: heartPop 0.52s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-bounce-emoji {
+  animation: bounceEmoji 0.72s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-tikky-sway {
+  animation: tikkySway 1.5s ease-in-out infinite;
+}
+
+@keyframes waveAnim {
+  0%, 100% {
+    transform: rotate(0deg) translateY(0px);
+  }
+  20% {
+    transform: rotate(-7deg) translateY(-3px);
+  }
+  45% {
+    transform: rotate(6deg) translateY(-4px);
+  }
+  70% {
+    transform: rotate(-5deg) translateY(-2px);
+  }
+}
+
+@keyframes tikkyLaugh {
+  0%, 100% {
+    transform: translateY(0px) rotate(0deg) scale(1);
+  }
+  20% {
+    transform: translateY(-5px) rotate(-4deg) scale(1.04);
+  }
+  40% {
+    transform: translateY(0px) rotate(4deg) scale(0.98);
+  }
+  60% {
+    transform: translateY(-6px) rotate(-3deg) scale(1.05);
+  }
+  80% {
+    transform: translateY(-1px) rotate(3deg) scale(1);
+  }
+}
+
+@keyframes tikkyShy {
+  0%, 100% {
+    transform: translateX(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateX(3px) rotate(4deg);
+  }
+}
+
+@keyframes tikkyCurious {
+  0%, 100% {
+    transform: translateX(0px) rotate(0deg);
+  }
+  45% {
+    transform: translateX(-4px) rotate(-6deg) scale(1.03);
+  }
+  75% {
+    transform: translateX(-2px) rotate(-3deg);
+  }
+}
+
+@keyframes tikkyBounceOk {
+  0%, 100% {
+    transform: translateY(0px) scale(1, 1);
+  }
+  30% {
+    transform: translateY(-10px) scale(1.04, 1.05);
+  }
+  55% {
+    transform: translateY(1px) scale(1.05, 0.94);
+  }
+  75% {
+    transform: translateY(-4px) scale(1.01, 1.02);
+  }
+}
+
+@keyframes tikkyDance {
+  0%, 100% {
+    transform: translateX(-4px) rotate(-7deg) translateY(0px);
+  }
+  25% {
+    transform: translateX(0px) rotate(0deg) translateY(-6px);
+  }
+  50% {
+    transform: translateX(4px) rotate(7deg) translateY(0px);
+  }
+  75% {
+    transform: translateX(0px) rotate(0deg) translateY(-6px);
+  }
+}
+
+@keyframes tikkyCheer {
+  0%, 100% {
+    transform: scale(1) translateY(0px);
+  }
+  35% {
+    transform: scale(1.08) translateY(-6px);
+  }
+  65% {
+    transform: scale(0.98) translateY(0px);
+  }
+}
+
+@keyframes tikkyFloatUp {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.75);
+  }
+  35% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.05);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-18px) scale(1.15);
+  }
+}
+
+@keyframes tikkyGentlePulse {
+  0%, 100% {
+    transform: scale(1) rotate(-1.5deg);
+  }
+  50% {
+    transform: scale(1.05) rotate(1.5deg);
+  }
+}
+
+.animate-tikky-wave {
+  animation: waveAnim 1.45s ease-in-out infinite;
+}
+
+.animate-tikky-laugh {
+  animation: tikkyLaugh 0.95s ease-in-out infinite;
+}
+
+.animate-tikky-shy {
+  animation: tikkyShy 2.1s ease-in-out infinite;
+}
+
+.animate-tikky-curious {
+  animation: tikkyCurious 1.9s ease-in-out infinite;
+}
+
+.animate-tikky-ok {
+  animation: tikkyBounceOk 1.35s ease-in-out infinite;
+}
+
+.animate-tikky-dance {
+  animation: tikkyDance 1.15s ease-in-out infinite;
+}
+
+.animate-tikky-cheer {
+  animation: tikkyCheer 1.3s ease-in-out infinite;
+}
+
+.animate-tikky-float {
+  animation: tikkyFloatUp 2.1s ease-in-out infinite;
+}
+
+.animate-tikky-pulse {
+  animation: tikkyGentlePulse 1.8s ease-in-out infinite;
+}
+
+@keyframes liveHeartRise {
+  0% {
+    opacity: 0;
+    transform: translateY(0) scale(0.55) rotate(-10deg);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(-28px) scale(1.15) rotate(8deg);
+  }
+  70% {
+    opacity: 0.92;
+    transform: translateY(-135px) scale(1.05) rotate(-10deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-210px) scale(0.85) rotate(12deg);
+  }
+}
+
+@keyframes giftStageBurst {
+  0% {
+    opacity: 0;
+    transform: scale(0.4) translateY(28px);
+  }
+  22% {
+    opacity: 1;
+    transform: scale(1.08) translateY(-6px);
+  }
+  75% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.12) translateY(-16px);
+  }
+}
+
+@keyframes liveStickerFloat {
+  0%, 100% {
+    transform: translateY(0px) rotate(-4deg) scale(1);
+  }
+  50% {
+    transform: translateY(-10px) rotate(4deg) scale(1.06);
+  }
+}
+
+.animate-live-heart {
+  animation: liveHeartRise 1.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-gift-burst {
+  animation: giftStageBurst 2.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-live-sticker {
+  animation: liveStickerFloat 2.4s ease-in-out infinite;
+}
+
+

@@ -1,0 +1,438 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Compass, ExternalLink, Navigation, Volume2, X } from 'lucide-react';
+import type { AppScreenId, EcosystemPillarId, PopSocialRouteId } from '../../types/popsocial';
+import type { LegalTabId } from '../../config/legalCharterData';
+import { useAppLanguage } from '../../context/AppLanguageContext';
+import { PinkTikkyVoiceEngine } from '../../services/PinkTikkyVoiceEngine';
+import { getSharedPinkTikkyBrain } from '../../services/PinkTikkyBrain';
+import { classifyHandsFreeVoiceCommand } from '../../utils/newsVoiceCommands';
+import {
+  applyVoiceResizeIntent,
+  matchVoiceResizeIntent,
+} from '../../utils/pinkTikkyScaleStore';
+import {
+  applyPinkTikkySettingIntent,
+  getLangPrefix,
+  getNavigationConfirmationText,
+  matchPinkTikkyVoiceIntent,
+  pinkTikkyVoiceSettings,
+} from '../../services/PinkTikkyVoiceSettings';
+import {
+  LEGAL_GATE_TRIGGERED_EVENT,
+  OPEN_GPS_COPILOT_EVENT,
+  STAGE1_CONSENT_WELCOME_SPEECH,
+  STAGE1_LEGAL_GATEKEEPING_SPEECH,
+  STAGE2_POST_CONSENT_SPEECH,
+  activateNightShiftOverride,
+  buildTimezoneAwareGreeting,
+  clearJustAcceptedFlag,
+  evaluateSleepCurfew,
+  hasShownDailyGreetingThisSession,
+  hasShownSleepCurfewThisSession,
+  isGoToLegalVoiceCommand,
+  isJustAcceptedPending,
+  isLegalConsentAccepted,
+  isNightShiftOverrideActive,
+  markDailyGreetingShownThisSession,
+  markSleepCurfewShownThisSession,
+  parseVoiceNavigationCommand,
+  type VoiceGpsCommandResult,
+} from '../../services/PinkTikkyCompanionLifecycle';
+
+export interface PinkTikkyCompanionOverlayProps {
+  activeScreen: AppScreenId;
+  onNavigateHome?: () => void;
+  onOpenLegal: (tab?: LegalTabId) => void;
+  onOpenPillar: (pillar: EcosystemPillarId) => void;
+  onNavigateRoute: (route: PopSocialRouteId) => void;
+}
+
+/**
+ * Zero-Popup Voice-First Companion Lifecycle Controller for Pink Tikky:
+ * - Renders ZERO modals, cards, or popups blocking the Home screen.
+ * - Stage 1 (Not Accepted): Speaks consent welcome via PinkTikkyVoiceEngine, listens for
+ *   "พาไปอ่าน" / "ได้เลย" / "โอเค", and speaks polite warning when user taps a gated Home menu.
+ * - Stage 2 (Just Accepted): Immediately speaks warm official welcome on returning to Home
+ *   and clears unisociety_just_accepted.
+ * - Stage 3 (Returning User): Speaks timezone-aware daily greeting via Intl.DateTimeFormat
+ *   without repeating legal consent, respecting 22:00-06:00 Sleep Curfew.
+ */
+export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps> = ({
+  activeScreen,
+  onNavigateHome,
+  onOpenLegal,
+  onOpenPillar,
+  onNavigateRoute,
+}) => {
+  const { appLang, langMeta } = useAppLanguage();
+  const [activeGpsRoute, setActiveGpsRoute] = useState<VoiceGpsCommandResult | null>(null);
+
+  const voiceEngineRef = useRef<PinkTikkyVoiceEngine | null>(null);
+  if (!voiceEngineRef.current) {
+    voiceEngineRef.current = new PinkTikkyVoiceEngine({
+      lang: pinkTikkyVoiceSettings.getSettings().lang,
+      handsFreeMode: false,
+      bargeInEnabled: true,
+      proactiveKeepAlive: false,
+    });
+  }
+
+  const hasSpokenStage1WelcomeRef = useRef<boolean>(false);
+  const pendingSpeechRef = useRef<{ text: string; listenForConsentReply: boolean } | null>(null);
+  const activeScreenRef = useRef<AppScreenId>(activeScreen);
+  activeScreenRef.current = activeScreen;
+
+  // Keep voice language synchronized with app language (any supported global locale)
+  useEffect(() => {
+    voiceEngineRef.current?.setLanguage(langMeta.speechLocale);
+  }, [langMeta.speechLocale]);
+
+  // Cleanly dispose singleton subscription when overlay unmounts
+  useEffect(() => {
+    return () => {
+      voiceEngineRef.current?.dispose();
+    };
+  }, []);
+
+  const speakWithGestureFallback = useCallback(
+    (text: string, listenForConsentReply: boolean = false) => {
+      const voice = voiceEngineRef.current;
+      if (!voice) return;
+
+      const consentAccepted = isLegalConsentAccepted();
+      // Stage 1: listen directly for consent reply ("พาไปอ่าน", "ได้เลย", "โอเค")
+      // Stage 2 & 3 (consented): keep listening continuously with proactive 6-8s keep-alive until user says "หยุด"
+      const shouldListen = listenForConsentReply || consentAccepted;
+      voice.setHandsFreeMode(shouldListen);
+      voice.setProactiveKeepAlive(consentAccepted && !listenForConsentReply);
+      voice.manualMuted = !shouldListen;
+      voice.activeConversation = shouldListen;
+
+      const spoke = voice.speak(text, pinkTikkyVoiceSettings.getSettings().lang);
+      if (!spoke) {
+        pendingSpeechRef.current = { text, listenForConsentReply };
+        return;
+      }
+
+      // Verify if browser speechSynthesis actually began speaking (handles autoplay restrictions gracefully)
+      window.setTimeout(() => {
+        if (
+          typeof window !== 'undefined' &&
+          'speechSynthesis' in window &&
+          !window.speechSynthesis.speaking &&
+          !window.speechSynthesis.pending &&
+          !voice.isSpeaking
+        ) {
+          pendingSpeechRef.current = { text, listenForConsentReply };
+        } else {
+          pendingSpeechRef.current = null;
+        }
+      }, 450);
+    },
+    []
+  );
+
+  // Configure PinkTikkyVoiceEngine callbacks for consent replies, global intents, full navigation, GPS & Open Q&A
+  useEffect(() => {
+    const voice = voiceEngineRef.current;
+    if (!voice) return;
+
+    voice.setCallbacks({
+      onWakeWordDetected: () => {
+        if (evaluateSleepCurfew().isCurfewWindow) {
+          activateNightShiftOverride();
+        }
+      },
+      onTranscriptReady: async (transcript, handsBusyContext) => {
+        // Stage 1 voice reply: "พาไปอ่าน", "ได้เลย", "โอเค" -> navigate straight to Legal Charter
+        if (!isLegalConsentAccepted() && isGoToLegalVoiceCommand(transcript)) {
+          voice.muteAndStopAll();
+          onOpenLegal('privacy');
+          return;
+        }
+
+        // Global Flexible Voice Intents (Stop/Pause, Any Language Switch, Speed, Mute)
+        const intent = matchPinkTikkyVoiceIntent(transcript);
+        if (intent) {
+          if (intent.type === 'STOP_CONVERSATION') {
+            voice.stopConversationWithFarewell(transcript);
+            return;
+          }
+
+          if (intent.type !== 'NAVIGATE') {
+            const applied = applyPinkTikkySettingIntent(intent);
+            if (applied && applied.shouldSpeak) {
+              voice.speak(applied.confirmationText, applied.nextSettings.lang);
+            }
+            return;
+          }
+        }
+
+        const currentLang = pinkTikkyVoiceSettings.getSettings().lang;
+        const isTh = getLangPrefix(currentLang) === 'th';
+
+        // Unified Voice Resize (Single Source of Truth 0.6x–2.8x + localStorage)
+        const resizeIntent = matchVoiceResizeIntent(transcript);
+        if (resizeIntent) {
+          const { speechConfirmation } = applyVoiceResizeIntent(resizeIntent, isTh);
+          voice.speak(speechConfirmation, currentLang);
+          return;
+        }
+
+        // Full App Navigation via classifyHandsFreeVoiceCommand (all PopSocial routes + pillars + legal + home)
+        const classified = classifyHandsFreeVoiceCommand(transcript);
+        if (classified.intent === 'NAV_ROUTE' && classified.targetRoute) {
+          if (isLegalConsentAccepted()) {
+            const labelMap: Record<PopSocialRouteId, string> = {
+              hub: isTh ? 'กำลังพาไปหน้า PopSocial Hub ค่ะ' : 'Opening PopSocial Hub.',
+              feed: isTh ? 'กำลังพาไปหน้าฟีด PopSocial ค่ะ' : 'Opening PopSocial Feed.',
+              news: isTh ? 'กำลังพาไปหน้าข่าวคุณภาพค่ะ' : 'Opening Quality News.',
+              studio: isTh ? 'กำลังพาไปหน้า Pop Studio ค่ะ' : 'Opening Pop Studio.',
+              chat: isTh ? 'กำลังพาไปหน้าแชทและห้องประชุมค่ะ' : 'Opening Chat and Meetings.',
+              profile: isTh ? 'กำลังพาไปหน้าโปรไฟล์ของคุณค่ะ' : 'Opening your Profile.',
+            };
+            voice.speak(labelMap[classified.targetRoute], currentLang);
+          }
+          onNavigateRoute(classified.targetRoute);
+          return;
+        }
+        if (classified.intent === 'NAV_PILLAR' && classified.targetPillar) {
+          if (isLegalConsentAccepted()) {
+            voice.speak(getNavigationConfirmationText(classified.targetPillar, currentLang), currentLang);
+          }
+          onOpenPillar(classified.targetPillar);
+          return;
+        }
+        if (classified.intent === 'NAV_LEGAL') {
+          voice.speak(getNavigationConfirmationText('legal', currentLang), currentLang);
+          onOpenLegal(classified.targetLegalTab || 'privacy');
+          return;
+        }
+        if (classified.intent === 'NAV_HOME' || classified.intent === 'NAV_BACK') {
+          voice.speak(getNavigationConfirmationText('home', currentLang), currentLang);
+          onNavigateHome?.();
+          return;
+        }
+
+        if (intent?.type === 'NAVIGATE') {
+          const confirmSpeech = getNavigationConfirmationText(intent.target, currentLang);
+          if (intent.target === 'legal') {
+            voice.speak(confirmSpeech, currentLang);
+            onOpenLegal('privacy');
+            return;
+          }
+          if (intent.target === 'home') {
+            voice.speak(confirmSpeech, currentLang);
+            onNavigateHome?.();
+            return;
+          }
+          if (isLegalConsentAccepted()) {
+            voice.speak(confirmSpeech, currentLang);
+          }
+          onOpenPillar(intent.target);
+          return;
+        }
+
+        // Voice GPS Co-Pilot command handler
+        const navResult = parseVoiceNavigationCommand(transcript);
+        if (navResult) {
+          if (evaluateSleepCurfew().isCurfewWindow) {
+            activateNightShiftOverride();
+          }
+          setActiveGpsRoute(navResult);
+          voice.speak(navResult.spokenConfirmation);
+          return;
+        }
+
+        // Open Q&A / Global Multilingual Conversation via shared PinkTikkyBrain
+        if (isLegalConsentAccepted()) {
+          const brain = getSharedPinkTikkyBrain();
+          const result = await brain.ask(transcript, {
+            extraSystemContext: handsBusyContext,
+          });
+          const currentPrefix = getLangPrefix(pinkTikkyVoiceSettings.getSettings().lang);
+          const replyPrefix = getLangPrefix(result.detectedLang);
+          if (replyPrefix !== currentPrefix) {
+            pinkTikkyVoiceSettings.setLang(result.detectedLang, { cancelSpeech: false });
+          }
+          voice.speak(result.reply, result.detectedLang);
+        }
+      },
+    });
+
+    return () => {
+      voice.stopAll();
+    };
+  }, [onNavigateHome, onNavigateRoute, onOpenLegal, onOpenPillar]);
+
+  // Unlock browser speech synthesis silently on first pointer/keyboard gesture if autoplay blocked initial voice
+  useEffect(() => {
+    const handleFirstGesture = () => {
+      const pending = pendingSpeechRef.current;
+      if (!pending || activeScreenRef.current !== 'home') return;
+      pendingSpeechRef.current = null;
+      speakWithGestureFallback(pending.text, pending.listenForConsentReply);
+    };
+
+    window.addEventListener('pointerdown', handleFirstGesture, { passive: true });
+    window.addEventListener('keydown', handleFirstGesture, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleFirstGesture);
+      window.removeEventListener('keydown', handleFirstGesture);
+    };
+  }, [speakWithGestureFallback]);
+
+  // 3-Stage Continuous Voice Onboarding & Greeting Sequence on Home
+  useEffect(() => {
+    if (activeScreen !== 'home') {
+      pendingSpeechRef.current = null;
+      return;
+    }
+
+    const accepted = isLegalConsentAccepted();
+
+    // STAGE 2: User JUST completed checkbox acceptance in Legal Charter and returned to Home
+    if (accepted && isJustAcceptedPending()) {
+      clearJustAcceptedFlag();
+      markDailyGreetingShownThisSession();
+      hasSpokenStage1WelcomeRef.current = true;
+      pendingSpeechRef.current = null;
+      // Short 180ms settle delay so Home mounts cleanly before Pink Tikky speaks seamlessly
+      const timer = window.setTimeout(() => {
+        speakWithGestureFallback(STAGE2_POST_CONSENT_SPEECH, false);
+      }, 180);
+      return () => window.clearTimeout(timer);
+    }
+
+    // STAGE 1: User has NOT accepted legal consent yet
+    if (!accepted) {
+      if (!hasSpokenStage1WelcomeRef.current) {
+        hasSpokenStage1WelcomeRef.current = true;
+        const timer = window.setTimeout(() => {
+          speakWithGestureFallback(STAGE1_CONSENT_WELCOME_SPEECH, true);
+        }, 250);
+        return () => window.clearTimeout(timer);
+      }
+      return;
+    }
+
+    // STAGE 3: Returning user (already accepted previously) -> Timezone-aware voice greeting
+    if (!hasShownDailyGreetingThisSession()) {
+      markDailyGreetingShownThisSession();
+      const curfew = evaluateSleepCurfew(new Date(), isNightShiftOverrideActive());
+
+      if (curfew.mode === 'sleep_mode') {
+        if (!hasShownSleepCurfewThisSession()) {
+          markSleepCurfewShownThisSession();
+          const timer = window.setTimeout(() => {
+            speakWithGestureFallback(curfew.curfewMessage, false);
+          }, 300);
+          return () => window.clearTimeout(timer);
+        }
+        return;
+      }
+
+      const greeting = buildTimezoneAwareGreeting(appLang);
+      const timer = window.setTimeout(() => {
+        speakWithGestureFallback(greeting.greetingText, false);
+      }, 300);
+      return () => window.clearTimeout(timer);
+    }
+  }, [activeScreen, appLang, speakWithGestureFallback]);
+
+  // Listen for Legal Gatekeeping Warning (when unconsented user taps one of the 4 Home pillars)
+  // and external GPS Co-Pilot Deep Link requests
+  useEffect(() => {
+    const handleLegalGateWarning = () => {
+      pendingSpeechRef.current = null;
+      const voice = voiceEngineRef.current;
+      if (!voice) return;
+      // Speak immediately using the user's tap gesture and listen directly for "พาไปอ่าน" / "ได้เลย" / "โอเค"
+      voice.setHandsFreeMode(true);
+      voice.manualMuted = false;
+      voice.activeConversation = true;
+      voice.speak(STAGE1_LEGAL_GATEKEEPING_SPEECH, appLang === 'en' ? 'en-US' : 'th-TH');
+    };
+
+    const handleExternalGpsEvent = (event: Event) => {
+      const custom = event as CustomEvent<VoiceGpsCommandResult>;
+      if (custom.detail && custom.detail.matched) {
+        if (evaluateSleepCurfew().isCurfewWindow) {
+          activateNightShiftOverride();
+        }
+        setActiveGpsRoute(custom.detail);
+      }
+    };
+
+    window.addEventListener(LEGAL_GATE_TRIGGERED_EVENT, handleLegalGateWarning);
+    window.addEventListener(OPEN_GPS_COPILOT_EVENT, handleExternalGpsEvent);
+    return () => {
+      window.removeEventListener(LEGAL_GATE_TRIGGERED_EVENT, handleLegalGateWarning);
+      window.removeEventListener(OPEN_GPS_COPILOT_EVENT, handleExternalGpsEvent);
+    };
+  }, [appLang]);
+
+  // Render ZERO popups on Home — only show an on-demand GPS Deep Link card if explicitly triggered
+  if (!activeGpsRoute) {
+    return null;
+  }
+
+  return (
+    <div
+      role="dialog"
+      aria-label="Pink Tikky Voice GPS Co-Pilot"
+      className="fixed bottom-[94px] lg:bottom-6 left-3.5 sm:left-6 z-[9990] w-[min(360px,calc(100vw-28px))] rounded-2xl bg-[#FFFDF8] border-2 border-[#0E4D34] shadow-2xl overflow-hidden"
+    >
+      <div className="bg-[#0E4D34] px-3.5 py-2.5 text-white border-b-2 border-[#D4AF37] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <Compass className="w-4 h-4 text-[#F6D87E] shrink-0" />
+          <span className="text-xs font-extrabold text-[#F6D87E] truncate">
+            Pink Tikky · GPS Co-Pilot
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setActiveGpsRoute(null)}
+          aria-label="ปิดการ์ดนำทาง GPS"
+          className="w-6 h-6 rounded-full hover:bg-white/15 flex items-center justify-center text-white/85 cursor-pointer"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      <div className="p-3.5 space-y-2.5">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-[10px] font-extrabold uppercase tracking-wide text-[#047857]">
+              เส้นทางพร้อมนำทาง
+            </p>
+            <p className="text-sm font-extrabold text-[#0E4D34] break-words">
+              📍 {activeGpsRoute.destination}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => voiceEngineRef.current?.speak(activeGpsRoute.spokenConfirmation)}
+            title="ฟังเสียงยืนยันเส้นทาง"
+            className="w-7 h-7 rounded-full bg-white border border-[#10B981]/50 text-[#0E4D34] flex items-center justify-center shrink-0 cursor-pointer"
+          >
+            <Volume2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <a
+          href={activeGpsRoute.googleMapsUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="w-full py-2.5 px-3 rounded-xl bg-[#0E4D34] hover:bg-[#146445] text-[#F6D87E] border border-[#D4AF37] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm"
+        >
+          <Navigation className="w-3.5 h-3.5" />
+          <span>เปิดนำทางใน Google Maps</span>
+          <ExternalLink className="w-3 h-3" />
+        </a>
+      </div>
+    </div>
+  );
+};
+
+export default PinkTikkyCompanionOverlay;

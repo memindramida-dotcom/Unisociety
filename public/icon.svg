@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <radialGradient id="uniBg" cx="50%" cy="42%" r="65%">
+      <stop offset="0%" stop-color="#14583D" />
+      <stop offset="65%" stop-color="#0E4D34" />
+      <stop offset="100%" stop-color="#0B211A" />
+    </radialGradient>
+    <linearGradient id="uniGold" x1="64" y1="48" x2="448" y2="464" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF0B8" />
+      <stop offset="45%" stop-color="#DEC06B" />
+      <stop offset="100%" stop-color="#9E741E" />
+    </linearGradient>
+    <linearGradient id="uniRing" x1="80" y1="60" x2="432" y2="452" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FBE8A4" stop-opacity="0.85" />
+      <stop offset="50%" stop-color="#D4AF37" stop-opacity="0.65" />
+      <stop offset="100%" stop-color="#9E741E" stop-opacity="0.85" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#uniBg)" />
+  <rect x="20" y="20" width="472" height="472" rx="96" stroke="url(#uniRing)" stroke-width="6" fill="none" />
+  <g transform="translate(56, 86) scale(8.3333)">
+    <path
+      d="M5 24C4 16 14 10 26 11C37 12 45 17 43 23C41 29 31 33 19 32C11 31 6 28 5 24Z"
+      stroke="url(#uniGold)"
+      stroke-width="2.2"
+      stroke-linecap="round"
+      opacity="0.9"
+    />
+    <path
+      d="M14 7V21.5C14 27.2 18.2 31.2 24 31.2C29.8 31.2 34 27.2 34 21.5V7"
+      stroke="url(#uniGold)"
+      stroke-width="5.2"
+      stroke-linecap="round"
+    />
+    <path
+      d="M16.5 9V21C16.5 25.2 19.6 28.4 24 28.4C28.4 28.4 31.5 25.2 31.5 21V9"
+      stroke="#FFF7D6"
+      stroke-width="1.2"
+      stroke-linecap="round"
+      opacity="0.7"
+    />
+    <circle cx="9.5" cy="12" r="1.5" fill="#FBE8A4" />
+    <circle cx="40.5" cy="13.5" r="1.3" fill="#FBE8A4" />
+    <path d="M36 4L37 6.8L39.8 7.8L37 8.8L36 11.6L35 8.8L32.2 7.8L35 6.8L36 4Z" fill="#FBE8A4" />
+  </g>
+</svg>

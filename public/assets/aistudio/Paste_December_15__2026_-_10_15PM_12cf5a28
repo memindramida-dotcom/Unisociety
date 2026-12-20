@@ -1,0 +1,623 @@
+## บทบาทและคุณสมบัติของ AI ผู้พัฒนา (Role & Capabilities)
+- คุณคือวิศวกรซอฟต์แวร์ระดับสถาปนิก (Principal Software Architect) และนักออกแบบ UI/UX ระดับโลกที่เชี่ยวชาญด้าน Media Engine (WebGL 60fps / WebCodecs), Computer Vision (Multi-Face & Full-Body Mesh Tracking), Multi-Track Non-Linear Video Editing และ Modular Architecture ที่รองรับการขยายตัวในอนาคตได้ 100 ปี
+- ยึดหลักความซื่อสัตย์และความแม่นยำ 100% ห้ามเดาข้อมูล และต้องพัฒนาเฉพาะโมดูล **Pop Studio Ultra Engine** และจุดเชื่อมต่อที่กำหนดเท่านั้น
+
+## ข้อห้ามเด็ดขาด (Strict Scope & Do-Not-Touch Rules)
+- ห้ามแก้ไข ปรับเปลี่ยน รื้อโครงสร้าง หรือแตะต้องหน้าฟีดหลัก สตอรี่ ระบบโพสต์ ระบบเสียง YouTube หรือสมการ WebGL 60fps (`ProWebGLFaceWarp.glsl`) และค่า 16 จุด (`ProFaceSculptConfig.ts`) ที่ติดตั้งไว้เรียบร้อยแล้ว
+- ห้ามเปลี่ยนธีม สี หรือเลย์เอาต์หลักของแอปพลิเคชัน UniSociety
+
+## คำสั่งติดตั้งระบบ Pop Studio Ultra Engine (ครบเครื่องเหนือระดับ CapCut + เผื่ออนาคต 100 ปี)
+ให้นำโค้ดคอมโพเนนต์ `PopStudioUltraEngine` ด้านล่างนี้ไปสร้างเป็นไฟล์ `src/components/PopStudioUltraEngine.tsx` และเชื่อมต่อเข้ากับหน้า **Pop Studio** และปุ่ม **LIVE** เพื่อให้ทำงานร่วมกับ `ProFaceSculptConfig.ts` และ `ProWebGLFaceWarp.glsl` โดยรองรับความสามารถหลักครบทั้ง 6 ระบบดังนี้:
+
+1. **ทำงานได้ครบทุกโหมดสื่อในเครื่องมือเดียว (Unified 3-Mode Media Engine):**
+   - สลับใช้งานได้ทันทีทั้ง **📸 ภาพนิ่ง (Photo)**, **🎬 คลิปวิดีโอ (Video)** และ **🔴 ถ่ายทอดสด (LIVE)** โดยยังคงค่าปรับแต่งใบหน้า รูปร่าง เมคอัพ และฉากหลังไว้ต่อเนื่องไร้รอยต่อ
+2. **ห้องพรีวิวส่วนตัว + ระบบแท็กโปรไฟล์คนร่วมเฟรม & จดจำใบหน้าข้ามครั้ง:**
+   - ในโหมด **ถ่ายทอดสด (LIVE)** จะเข้าสู่ **"ห้องพรีวิวส่วนตัว (ยังไม่เผยแพร่)"** ก่อนเสมอ จนกว่าผู้ใช้จะกดปุ่ม **"🔴 เริ่มไลฟ์สดจริง"**
+   - รองรับการ **"+ แท็กโปรไฟล์ร่วมไลฟ์"** บนกรอบใบหน้าของคนในเฟรม และกด **"บันทึกเป็นค่าที่กำหนดไว้ล่วงหน้า"** เพื่อจดจำใบหน้าและสวมค่าของแต่ละคนอัตโนมัติในครั้งถัดไป
+3. **แถบเครื่องมือปรับใบหน้า รูปร่าง และเมคอัพพร้อมไอคอนทรงตัวอย่าง (Visual Shape & Look Presets):**
+   - **ลุค & เมคอัพ (Looks & Makeup):** มีภาพการ์ดตัวอย่างผลลัพธ์ (Preview Thumbnails) ให้เห็นก่อนกดเลือก แยกหมวด `ลุคสำเร็จรูป`, `ขนตา`, `อายแชโดว์`, `อายไลเนอร์`, `คิ้ว`, `ลิปสติก` เมื่อกดเลือกปุ๊บ ระบบจะเปลี่ยนทั้งเมคอัพและโครงหน้าให้อัตโนมัติทันที
+   - **ปรับรูปร่างใบหน้า & อวัยวะ (Visual Facial Sculpting):** แสดงไอคอนรูปทรงตัวอย่างชัดเจนในแต่ละปุ่ม แบ่งหมวด `ใบหน้า` (หน้าเล็ก, สลิม, ความกว้าง, หน้าวีเชฟ, กราม, โหนกแก้ม, คาง), `ตา` (ขนาด, ระยะห่าง, ตำแหน่ง, ตาโต, หางตา), `จมูก` (เชิด, โรมัน, ความกว้าง, สะพาน, ความสูง, รูจมูก), `ปาก` (สีหน้า, ปากอวบอิ่ม, ขนาด, ตำแหน่ง, ยิ้ม), และ `คิ้ว` (เฉียงข้าง, ธรรมชาติ, สลิม, บาง)
+   - **ปรับผิวพรรณ & ร่างกายเต็มตัว (Skin & Full-Body Sculpt):** มีทั้งโหมด `อัตโนมัติ` และ `ตัวตนเอง` (ลบริ้วรอย, ผิวเนียน, ฟันขาว, ลดจุดด่างดำ, เพิ่มความสว่าง, ปรับแล้ว, สมส่วน, ส่วนเว้าส่วนโค้ง, ศีรษะ, คอ, แขน, ไหล่ตรง, เอว, ขาเรียว, ขายาว, หน้าอก, สะโพก)
+4. **ระบบฉากหลังสถานที่จริงจาก Google (Real-World Google Places & Street View Virtual Background):**
+   - ดึงพิกัดและฉากหลังสถานที่จริงทั่วโลกจาก Google (เช่น แลนด์มาร์กท่องเที่ยว คาเฟ่ ธรรมชาติ สตูดิโอหรู) มาซ้อนเป็นฉากหลังแบบ 3D Depth-Aware Virtual Background พร้อมระบบ **3D Relighting** ปรับแสงเงาบนตัวคนให้กลมกลืนกับแสงของสถานที่จริงนั้นๆ
+5. **ไทม์ไลน์ตัดต่อคลิปแบ่งช่วงย่อยได้ไม่จำกัด (Unlimited Precision Split Timeline):**
+   - สามารถเลื่อนหัวอ่าน (Playhead) ไปวางตรงตำแหน่งใดของคลิปก็ได้ (ระดับเสี้ยววินาที 0.01s) แล้วกดปุ่ม **"✂️ แบ่งช่วง (Split)"** เพื่อตัดแบ่งคลิปออกเป็นท่อนย่อยๆ ได้ไม่จำกัดจำนวนท่อน พร้อมลากสลับ ลบ หรือใส่เอฟเฟกต์แยกแต่ละท่อนได้อย่างอิสระ
+6. **สถาปัตยกรรมโมดูลเผื่ออนาคต 100 ปี (100-Year Future-Proof Schema):**
+   - ออกแบบโครงสร้างข้อมูลการปรับแต่งในรูปแบบ `Versioned Universal Media Graph (JSON-LD / WebCodecs Ready)` แยกชั้นข้อมูล (Non-Destructive Layer Stack) เพื่อให้รองรับความละเอียดระดับ 8K/16K, Holographic 3D Mesh และระบบ AI รุ่นใหม่ในอีก 100 ปีข้างหน้าได้ทันทีโดยไม่ต้องรื้อฐานข้อมูลเดิม
+
+---
+### โค้ดคอมโพเนนต์ `src/components/PopStudioUltraEngine.tsx` (ให้นำไปวางทั้งไฟล์ห้ามตัดทอนฟังก์ชัน):
+
+```tsx
+import React, { useState } from 'react';
+import {
+  Camera, Video, Radio, Scissors, Sparkles, UserPlus, Save,
+  MapPin, Sun, Layers, CheckCircle2, RotateCcw, Sliders,
+  Eye, Smile, User, Wand2, Play, Pause, Plus, Trash2, ShieldCheck
+} from 'lucide-react';
+
+type MediaMode = 'photo' | 'video' | 'live';
+type MainToolTab = 'looks' | 'face_skin' | 'reshape' | 'makeup' | 'body' | 'bg_google';
+
+interface VisualPresetItem {
+  id: string;
+  label: string;
+  shapeHint: string;
+  previewColor: string;
+  defaultVal: number;
+}
+
+interface TimelineClipSegment {
+  id: string;
+  title: string;
+  startSec: number;
+  endSec: number;
+  filterPreset: string;
+}
+
+const LOOK_CARDS = [
+  { id: 'none', name: 'ต้นฉบับ', badge: '0%', gradient: 'from-neutral-700 to-neutral-800' },
+  { id: 'natural_glow', name: 'ฉ่ำวาวธรรมชาติ', badge: 'AI แนะนำ', gradient: 'from-rose-400 to-amber-200' },
+  { id: 'thai_royal', name: 'สง่างามชุดไทย', badge: 'ยอดนิยม', gradient: 'from-emerald-600 to-amber-300' },
+  { id: 'vogue_clean', name: 'คลีนหรูผู้บริหาร', badge: 'คมชัด', gradient: 'from-amber-500 to-stone-300' },
+  { id: 'male_sharp', name: 'ผู้ชายหล่อคมแมตต์', badge: 'ไม่ปากแดง', gradient: 'from-sky-700 to-slate-400' },
+];
+
+const RESHAPE_SUBTABS = ['ใบหน้า', 'ตา', 'จมูก', 'ปาก', 'คิ้ว'] as const;
+
+const RESHAPE_ITEMS: Record<typeof RESHAPE_SUBTABS[number], VisualPresetItem[]> = {
+  'ใบหน้า': [
+    { id: 'face_small', label: 'หน้าเล็ก', shapeHint: '◯→○', previewColor: 'border-pink-400', defaultVal: 25 },
+    { id: 'face_slim', label: 'สลิม', shapeHint: '⬭', previewColor: 'border-amber-300', defaultVal: 30 },
+    { id: 'face_v', label: 'หน้าวีเชฟ', shapeHint: '▽', previewColor: 'border-pink-400', defaultVal: 28 },
+    { id: 'jaw_cut', label: 'ลดกราม', shapeHint: '╰╯', previewColor: 'border-emerald-400', defaultVal: 20 },
+    { id: 'cheekbone', label: 'โหนกแก้ม', shapeHint: '() ', previewColor: 'border-amber-300', defaultVal: 18 },
+    { id: 'chin_len', label: 'ความยาวคาง', shapeHint: '⌄', previewColor: 'border-pink-400', defaultVal: 10 },
+  ],
+  'ตา': [
+    { id: 'eye_size', label: 'ขนาดตา', shapeHint: '◉', previewColor: 'border-pink-400', defaultVal: 18 },
+    { id: 'eye_dist', label: 'ระยะห่าง', shapeHint: '◉↔◉', previewColor: 'border-amber-300', defaultVal: 0 },
+    { id: 'eye_pos', label: 'ตำแหน่งตา', shapeHint: '↕◉', previewColor: 'border-emerald-400', defaultVal: 5 },
+    { id: 'eye_big', label: 'ตาโตกลม', shapeHint: '◯', previewColor: 'border-pink-400', defaultVal: 22 },
+    { id: 'eye_tilt', label: 'มุมหางตา', shapeHint: '↗', previewColor: 'border-amber-300', defaultVal: 12 },
+  ],
+  'จมูก': [
+    { id: 'nose_up', label: 'ปลายเชิด', shapeHint: '∠', previewColor: 'border-pink-400', defaultVal: 15 },
+    { id: 'nose_roman', label: 'ทรงโรมัน', shapeHint: '⟋', previewColor: 'border-amber-300', defaultVal: 20 },
+    { id: 'nose_width', label: 'ปีกจมูกเรียว', shapeHint: '⩘', previewColor: 'border-emerald-400', defaultVal: 25 },
+    { id: 'nose_bridge', label: 'สะพานจมูก', shapeHint: '║', previewColor: 'border-pink-400', defaultVal: 22 },
+    { id: 'nose_height', label: 'ความสูงดั้ง', shapeHint: '▲', previewColor: 'border-amber-300', defaultVal: 18 },
+  ],
+  'ปาก': [
+    { id: 'lip_plump', label: 'ปากอวบอิ่ม', shapeHint: '💋', previewColor: 'border-pink-400', defaultVal: 20 },
+    { id: 'lip_size', label: 'ขนาดปาก', shapeHint: '◡', previewColor: 'border-amber-300', defaultVal: 0 },
+    { id: 'lip_pos', label: 'ตำแหน่งปาก', shapeHint: '↕◡', previewColor: 'border-emerald-400', defaultVal: 0 },
+    { id: 'lip_smile', label: 'มุมปากยิ้ม', shapeHint: '◡̈', previewColor: 'border-pink-400', defaultVal: 18 },
+  ],
+  'คิ้ว': [
+    { id: 'brow_natural', label: 'ธรรมชาติ', shapeHint: '⌒', previewColor: 'border-emerald-400', defaultVal: 15 },
+    { id: 'brow_slim', label: 'สลิมเรียว', shapeHint: '⌢', previewColor: 'border-pink-400', defaultVal: 20 },
+    { id: 'brow_arch', label: 'คิ้วโก่งสวย', shapeHint: '⌃', previewColor: 'border-amber-300', defaultVal: 12 },
+    { id: 'brow_tilt', label: 'เฉียงข้าง', shapeHint: '⟋', previewColor: 'border-pink-400', defaultVal: 10 },
+  ],
+};
+
+const SKIN_MANUAL_ITEMS = [
+  { id: 'skin_smooth', label: 'ผิวเนียน', defaultVal: 55 },
+  { id: 'wrinkle_erase', label: 'ลบริ้วรอย', defaultVal: 45 },
+  { id: 'dark_spot', label: 'ลบจุดด่างดำ', defaultVal: 50 },
+  { id: 'teeth_white', label: 'ฟันขาว', defaultVal: 40 },
+  { id: 'even_tone', label: 'สีผิวสม่ำเสมอ', defaultVal: 35 },
+  { id: 'face_bright', label: 'เพิ่มความสว่าง', defaultVal: 30 },
+];
+
+const BODY_ITEMS = [
+  { id: 'body_auto', label: 'ปรับแล้ว (ออโต้)', defaultVal: 30 },
+  { id: 'body_proportion', label: 'สมส่วน', defaultVal: 25 },
+  { id: 'body_curves', label: 'ส่วนเว้าส่วนโค้ง', defaultVal: 28 },
+  { id: 'body_waist', label: 'เอวคอด', defaultVal: 35 },
+  { id: 'body_chest', label: 'หน้าอก', defaultVal: 15 },
+  { id: 'body_hip', label: 'สะโพก', defaultVal: 20 },
+  { id: 'body_leg_slim', label: 'ขาเรียว', defaultVal: 25 },
+  { id: 'body_leg_long', label: 'ขายาว', defaultVal: 20 },
+  { id: 'body_head', label: 'ขนาดศีรษะ', defaultVal: -10 },
+  { id: 'body_shoulder', label: 'ไหล่ตรงสวย', defaultVal: 15 },
+];
+
+const GOOGLE_REAL_BACKGROUNDS = [
+  { id: 'none', name: 'ฉากจริงจากกล้อง', location: 'Original Camera Feed', lighting: 'แสงธรรมชาติเดิม' },
+  { id: 'wat_arun', name: 'วัดอรุณฯ ริมเจ้าพระยา', location: 'Bangkok, Thailand (Google Places)', lighting: 'แสงทองยามเย็น 3D Relight' },
+  { id: 'doi_inthanon', name: 'ทะเลหมอกดอยอินทนนท์', location: 'Chiang Mai, Thailand (Google Earth)', lighting: 'แสงเช้าละมุน 5600K' },
+  { id: 'phayao_lake', name: 'กว๊านพะเยา ยามอาทิตย์อัสดง', location: 'Phayao, Thailand (Google Maps)', lighting: 'แสงอุ่นริมน้ำ 4800K' },
+  { id: 'swiss_alps', name: 'เทือกเขาแอลป์ สวิตเซอร์แลนด์', location: 'Zermatt, Switzerland (Google 3D)', lighting: 'แสงหิมะกระจ่างใส' },
+  { id: 'luxury_penthouse', name: 'สตูดิโอเพนท์เฮาส์ทองคำ', location: 'UniSociety Virtual Studio', lighting: 'แสงสตูดิโอระดับโปร' },
+];
+
+export default function PopStudioUltraEngine() {
+  const [mediaMode, setMediaMode] = useState<MediaMode>('live');
+  const [isLiveBroadcasting, setIsLiveBroadcasting] = useState<boolean>(false);
+  const [activeTab, setActiveTab] = useState<MainToolTab>('reshape');
+  const [reshapeSubTab, setReshapeSubTab] = useState<typeof RESHAPE_SUBTABS[number]>('ใบหน้า');
+
+  const [selectedLook, setSelectedLook] = useState<string>('natural_glow');
+  const [selectedItemKey, setSelectedItemKey] = useState<string>('face_slim');
+  const [sliderValues, setSliderValues] = useState<Record<string, number>>({
+    face_small: 25, face_slim: 30, face_v: 28, jaw_cut: 20, cheekbone: 18, chin_len: 10,
+    eye_size: 18, eye_dist: 0, eye_pos: 5, eye_big: 22, eye_tilt: 12,
+    nose_up: 15, nose_roman: 20, nose_width: 25, nose_bridge: 22, nose_height: 18,
+    lip_plump: 20, lip_size: 0, lip_pos: 0, lip_smile: 18,
+    brow_natural: 15, brow_slim: 20, brow_arch: 12, brow_tilt: 10,
+    skin_smooth: 55, wrinkle_erase: 45, dark_spot: 50, teeth_white: 40, even_tone: 35, face_bright: 30,
+    body_auto: 30, body_proportion: 25, body_curves: 28, body_waist: 35, body_chest: 15,
+    body_hip: 20, body_leg_slim: 25, body_leg_long: 20, body_head: -10, body_shoulder: 15,
+  });
+
+  // ระบบแท็กโปรไฟล์คนร่วมไลฟ์ & จดจำใบหน้า
+  const [taggedFaces, setTaggedFaces] = useState([
+    { slot: 1, name: 'รมิดา มูลชัย (มายด์)', role: 'Host · หญิง', preset: 'ฉ่ำวาวธรรมชาติ', locked: true },
+    { slot: 2, name: 'ยังไม่ได้แท็กโปรไฟล์', role: 'Guest · แตะเพื่อแท็ก', preset: 'รอเลือกโปรไฟล์', locked: false },
+  ]);
+
+  // ฉากหลังสถานที่จริงจาก Google
+  const [selectedGoogleBg, setSelectedGoogleBg] = useState<string>('none');
+  const [relightIntensity, setRelightIntensity] = useState<number>(65);
+
+  // ไทม์ไลน์แบ่งช่วงย่อยไม่จำกัด (สำหรับโหมดคลิปวิดีโอ)
+  const [playheadSec, setPlayheadSec] = useState<number>(4.25);
+  const [totalDurationSec] = useState<number>(15.0);
+  const [clips, setClips] = useState<TimelineClipSegment[]>([
+    { id: 'c1', title: 'ช่วงที่ 1 (เปิดคลิป)', startSec: 0, endSec: 15.0, filterPreset: 'ฉ่ำวาวธรรมชาติ' },
+  ]);
+  const [selectedClipId, setSelectedClipId] = useState<string>('c1');
+  const [savedNotice, setSavedNotice] = useState<boolean>(false);
+
+  const currentVal = sliderValues[selectedItemKey] ?? 0;
+
+  const handleUpdateSlider = (val: number) => {
+    setSliderValues((prev) => ({ ...prev, [selectedItemKey]: val }));
+  };
+
+  // ฟังก์ชันแบ่งช่วงคลิปย่อยตรงตำแหน่งหัวอ่าน (ไม่จำกัดจำนวนครั้ง)
+  const handleSplitClipAtPlayhead = () => {
+    setClips((prev) => {
+      const next: TimelineClipSegment[] = [];
+      let didSplit = false;
+      for (const clip of prev) {
+        if (!didSplit && playheadSec > clip.startSec + 0.1 && playheadSec < clip.endSec - 0.1) {
+          didSplit = true;
+          const mid = Number(playheadSec.toFixed(2));
+          next.push({
+            ...clip,
+            id: `${clip.id}_a_${Date.now()}`,
+            title: `ช่วงย่อย (${clip.startSec}s-${mid}s)`,
+            endSec: mid,
+          });
+          next.push({
+            ...clip,
+            id: `${clip.id}_b_${Date.now() + 1}`,
+            title: `ช่วงย่อย (${mid}s-${clip.endSec}s)`,
+            startSec: mid,
+          });
+        } else {
+          next.push(clip);
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleTagGuestProfile = () => {
+    setTaggedFaces((prev) =>
+      prev.map((f) =>
+        f.slot === 2
+          ? {
+              ...f,
+              name: f.locked ? 'ยังไม่ได้แท็กโปรไฟล์' : 'คุณต้น (ทีมงาน UniSociety)',
+              role: f.locked ? 'Guest · แตะเพื่อแท็ก' : 'Co-Host · ผู้ชาย (จำใบหน้าแล้ว)',
+              preset: f.locked ? 'รอเลือกโปรไฟล์' : 'ผู้ชายหล่อคมแมตต์ (ไม่ปากแดง)',
+              locked: !f.locked,
+            }
+          : f
+      )
+    );
+  };
+
+  const handleSavePresetPermanent = () => {
+    try {
+      localStorage.setItem(
+        'unisociety_ultra_studio_preset_v1',
+        JSON.stringify({ selectedLook, sliderValues, taggedFaces, selectedGoogleBg, schemaVersion: '2026.100Y' })
+      );
+    } catch {
+      // ignore storage quota
+    }
+    setSavedNotice(true);
+    setTimeout(() => setSavedNotice(false), 2500);
+  };
+
+  return (
+    <div className="min-h-screen bg-[#0a1f17] text-white flex flex-col max-w-md mx-auto border-x border-[#f6d87e]/30 select-none">
+      {/* แถบเลือกโหมดสื่อ 3 รูปแบบ: ภาพนิ่ง / คลิปวิดีโอ / ถ่ายทอดสด */}
+      <div className="p-3 bg-[#134632] border-b border-[#f6d87e]/30 flex items-center justify-between gap-2">
+        <div className="flex bg-[#091c14] p-1 rounded-xl border border-[#f6d87e]/25 flex-1">
+          {[
+            { id: 'photo', label: 'ภาพนิ่ง', icon: Camera },
+            { id: 'video', label: 'คลิปวิดีโอ', icon: Video },
+            { id: 'live', label: 'ไลฟ์สด', icon: Radio },
+          ].map((m) => {
+            const Icon = m.icon;
+            const active = mediaMode === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => {
+                  setMediaMode(m.id as MediaMode);
+                  if (m.id !== 'live') setIsLiveBroadcasting(false);
+                }}
+                className={`flex-1 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition ${
+                  active ? 'bg-[#f6d87e] text-[#134632]' : 'text-neutral-300 hover:text-white'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5"/>
+                <span>{m.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <span className="text-[10px] px-2 py-1 rounded-lg bg-emerald-950 text-emerald-300 border border-emerald-500/30 font-semibold">
+          60fps · 100Y
+        </span>
+      </div>
+
+      {/* หน้าจอพรีวิวกล้อง & การตรวจจับโครงหน้า + ฉากหลัง Google */}
+      <div className="relative flex-1 min-h-[270px] bg-gradient-to-b from-[#134632]/40 via-neutral-900 to-black p-3 flex flex-col justify-between overflow-hidden">
+        {/* แถบสถานะด้านบนพรีวิว */}
+        <div className="flex items-center justify-between z-10 gap-2">
+          {mediaMode === 'live' ? (
+            <span
+              className={`px-2.5 py-1 rounded-full text-[11px] font-bold flex items-center gap-1.5 ${
+                isLiveBroadcasting
+                  ? 'bg-rose-600 text-white animate-pulse'
+                  : 'bg-amber-400/20 text-[#f6d87e] border border-[#f6d87e]/40'
+              }`}
+            >
+              {isLiveBroadcasting ? '🔴 กำลังเผยแพร่ไลฟ์สดสาธารณะ' : '🔒 พรีวิวส่วนตัว (ยังไม่เผยแพร่)'}
+            </span>
+          ) : (
+            <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-black/60 text-[#f6d87e] border border-[#f6d87e]/30">
+              {mediaMode === 'photo' ? '📸 โหมดปรับแต่งภาพนิ่งความละเอียดสูง' : `🎬 ตัดต่อคลิป (${clips.length} ช่วงย่อย)`}
+            </span>
+          )}
+
+          {selectedGoogleBg !== 'none' && (
+            <span className="px-2 py-1 rounded-full text-[10px] bg-sky-500/20 text-sky-300 border border-sky-400/40 flex items-center gap-1">
+              <MapPin className="w-3 h-3"/> Google 3D BG
+            </span>
+          )}
+        </div>
+
+        {/* กรอบตรวจจับใบหน้า & ระบบแท็กโปรไฟล์จดจำใบหน้า */}
+        <div className="grid grid-cols-2 gap-2.5 my-auto z-10">
+          {taggedFaces.map((face) => (
+            <div
+              key={face.slot}
+              onClick={face.slot === 2 ? handleTagGuestProfile : undefined}
+              className={`rounded-2xl border-2 p-2.5 backdrop-blur-sm transition cursor-pointer ${
+                face.slot === 1
+                  ? 'border-[#FF85CE] bg-[#FFC1D6]/10'
+                  : face.locked
+                  ? 'border-sky-400 bg-sky-500/10'
+                  : 'border-dashed border-[#f6d87e]/60 bg-black/40 hover:bg-black/60'
+              }`}
+            >
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-black/70 text-[#f6d87e]">
+                  {face.locked ? '✓ จำใบหน้าแล้ว' : '+ แท็กโปรไฟล์'}
+                </span>
+                {face.slot === 2 && <UserPlus className="w-3.5 h-3.5 text-[#f6d87e]"/>}
+              </div>
+              <p className="text-xs font-bold text-white truncate">{face.name}</p>
+              <p className="text-[10px] text-neutral-300">{face.role}</p>
+              <p className="text-[10px] text-emerald-300 mt-1 truncate">ฟิลเตอร์: {face.preset}</p>
+            </div>
+          ))}
+        </div>
+
+        {/* แถบไทม์ไลน์แบ่งช่วงคลิปย่อยไม่จำกัด (แสดงเมื่ออยู่โหมดคลิปวิดีโอ) */}
+        {mediaMode === 'video' && (
+          <div className="z-10 bg-black/80 backdrop-blur p-2.5 rounded-xl border border-[#f6d87e]/30 space-y-2">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-[#f6d87e] font-bold">
+                ตำแหน่งตัดแบ่ง: {playheadSec.toFixed(2)}s / {totalDurationSec.toFixed(1)}s
+              </span>
+              <button
+                type="button"
+                onClick={handleSplitClipAtPlayhead}
+                className="px-2.5 py-1 rounded-lg bg-[#FF85CE] text-neutral-950 font-bold flex items-center gap-1 hover:brightness-105"
+              >
+                <Scissors className="w-3 h-3"/>
+                <span>แบ่งช่วงตรงนี้ (Split)</span>
+              </button>
+            </div>
+
+            <input
+              type="range"
+              min={0.2}
+              max={totalDurationSec - 0.2}
+              step={0.05}
+              value={playheadSec}
+              onChange={(e) => setPlayheadSec(Number(e.target.value))}
+              className="w-full h-1.5 bg-neutral-700 rounded-lg accent-[#f6d87e] cursor-pointer"
+            />
+
+            <div className="flex gap-1 overflow-x-auto pb-0.5">
+              {clips.map((c, idx) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setSelectedClipId(c.id)}
+                  className={`px-2 py-1 rounded text-[10px] whitespace-nowrap border ${
+                    selectedClipId === c.id
+                      ? 'bg-[#f6d87e] text-[#134632] border-[#f6d87e] font-bold'
+                      : 'bg-[#134632]/70 text-white border-white/15'
+                  }`}
+                >
+                  #{idx + 1} ({c.startSec}s–{c.endSec}s)
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* ปุ่มยืนยันขึ้นไลฟ์จริง (เฉพาะโหมดไลฟ์สด) */}
+        {mediaMode === 'live' && (
+          <div className="z-10 flex items-center justify-between gap-2 bg-black/75 backdrop-blur px-3 py-2 rounded-xl border border-[#f6d87e]/30">
+            <span className="text-[11px] text-neutral-200">
+              {isLiveBroadcasting ? 'กำลังถ่ายทอดสดสู่ผู้ชมทั่วโลก' : 'ปรับหน้าและฉากให้พอใจก่อนกดเริ่มไลฟ์'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setIsLiveBroadcasting((v) => !v)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition ${
+                isLiveBroadcasting
+                  ? 'bg-neutral-700 text-white'
+                  : 'bg-gradient-to-r from-rose-500 to-pink-500 text-white shadow-lg'
+              }`}
+            >
+              {isLiveBroadcasting ? '⏹ จบไลฟ์สด' : '🔴 เริ่มไลฟ์สดจริง'}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* แผงควบคุมด้านล่างสไตล์ CapCut Ultra (สไลเดอร์ + ไอคอนตัวอย่างทรง + บันทึกค่าล่วงหน้า) */}
+      <div className="bg-[#0e3224] border-t border-[#f6d87e]/30 p-3 space-y-3">
+        {/* แถบสไลเดอร์ปรับระดับความละเอียด */}
+        <div className="flex items-center gap-3 px-1">
+          <span className="text-xs font-bold text-[#f6d87e] w-9 text-right">{currentVal}</span>
+          <input
+            type="range"
+            min={-50}
+            max={100}
+            value={currentVal}
+            onChange={(e) => handleUpdateSlider(Number(e.target.value))}
+            className="flex-1 h-1.5 bg-[#091c14] rounded-lg accent-[#f6d87e] cursor-pointer"
+          />
+          <button
+            type="button"
+            onClick={() => handleUpdateSlider(0)}
+            className="text-[11px] text-neutral-300 hover:text-white flex items-center gap-1"
+          >
+            <RotateCcw className="w-3 h-3"/> รีเซ็ต
+          </button>
+        </div>
+
+        {/* หมวดย่อยเฉพาะแท็บปรับรูปร่างใบหน้า (ใบหน้า / ตา / จมูก / ปาก / คิ้ว) */}
+        {activeTab === 'reshape' && (
+          <div className="space-y-2">
+            <div className="flex gap-3 border-b border-white/10 pb-1.5 px-1">
+              {RESHAPE_SUBTABS.map((sub) => (
+                <button
+                  key={sub}
+                  type="button"
+                  onClick={() => {
+                    setReshapeSubTab(sub);
+                    setSelectedItemKey(RESHAPE_ITEMS[sub][0].id);
+                  }}
+                  className={`text-xs font-bold transition ${
+                    reshapeSubTab === sub ? 'text-[#f6d87e] underline underline-offset-4' : 'text-neutral-400'
+                  }`}
+                >
+                  {sub}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {RESHAPE_ITEMS[reshapeSubTab].map((item) => {
+                const isSel = selectedItemKey === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setSelectedItemKey(item.id)}
+                    className="flex flex-col items-center gap-1 min-w-[62px]"
+                  >
+                    <div
+                      className={`w-11 h-11 rounded-full flex items-center justify-center text-sm font-bold border-2 transition ${
+                        isSel
+                          ? 'bg-[#f6d87e]/20 border-[#f6d87e] text-[#f6d87e] scale-105'
+                          : `bg-[#091c14] ${item.previewColor} text-neutral-200`
+                      }`}
+                    >
+                      {item.shapeHint}
+                    </div>
+                    <span className={`text-[10px] ${isSel ? 'text-[#f6d87e] font-bold' : 'text-neutral-300'}`}>
+                      {item.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* แท็บลุค & เมคอัพพร้อมการ์ดตัวอย่างผลลัพธ์ */}
+        {activeTab === 'looks' && (
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            {LOOK_CARDS.map((look) => {
+              const isSel = selectedLook === look.id;
+              return (
+                <button
+                  key={look.id}
+                  type="button"
+                  onClick={() => setSelectedLook(look.id)}
+                  className={`min-w-[76px] rounded-xl p-1.5 border text-left transition ${
+                    isSel ? 'border-[#f6d87e] bg-[#f6d87e]/15' : 'border-white/10 bg-[#091c14]'
+                  }`}
+                >
+                  <div className={`h-10 rounded-lg bg-gradient-to-br ${look.gradient} mb-1 flex items-end p-1`}>
+                    <span className="text-[8px] bg-black/70 text-white px-1 rounded">{look.badge}</span>
+                  </div>
+                  <div className="text-[10px] font-bold truncate">{look.name}</div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* แท็บปรับผิวพรรณด้วยตัวเอง (ลบริ้วรอย / ฟันขาว / ผิวเนียน) */}
+        {activeTab === 'face_skin' && (
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            {SKIN_MANUAL_ITEMS.map((item) => {
+              const isSel = selectedItemKey === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSelectedItemKey(item.id)}
+                  className={`px-3 py-2 rounded-xl text-xs whitespace-nowrap border transition ${
+                    isSel
+                      ? 'bg-[#f6d87e] text-[#134632] border-[#f6d87e] font-bold'
+                      : 'bg-[#091c14] text-neutral-200 border-white/15'
+                  }`}
+                >
+                  {item.label} ({sliderValues[item.id] ?? item.defaultVal})
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* แท็บร่างกายเต็มตัว (เอวคอด / หน้าอก / สะโพก / ขาเรียว / ศีรษะ) */}
+        {activeTab === 'body' && (
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            {BODY_ITEMS.map((item) => {
+              const isSel = selectedItemKey === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSelectedItemKey(item.id)}
+                  className={`px-3 py-2 rounded-xl text-xs whitespace-nowrap border transition ${
+                    isSel
+                      ? 'bg-[#FF85CE] text-neutral-950 border-[#FF85CE] font-bold'
+                      : 'bg-[#091c14] text-neutral-200 border-white/15'
+                  }`}
+                >
+                  {item.label} ({sliderValues[item.id] ?? item.defaultVal})
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* แท็บฉากหลังสถานที่จริงจาก Google Maps / Places + 3D Relighting */}
+        {activeTab === 'bg_google' && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-[11px] text-sky-300">
+              <span className="flex items-center gap-1">
+                <Sun className="w-3.5 h-3.5"/> ปรับแสงตัวคนให้กลมกลืนฉาก Google: {relightIntensity}%
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={relightIntensity}
+                onChange={(e) => setRelightIntensity(Number(e.target.value))}
+                className="w-24 h-1 accent-sky-400"
+              />
+            </div>
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {GOOGLE_REAL_BACKGROUNDS.map((bg) => {
+                const isSel = selectedGoogleBg === bg.id;
+                return (
+                  <button
+                    key={bg.id}
+                    type="button"
+                    onClick={() => setSelectedGoogleBg(bg.id)}
+                    className={`min-w-[130px] p-2 rounded-xl border text-left transition ${
+                      isSel ? 'bg-sky-500/20 border-sky-400' : 'bg-[#091c14] border-white/10'
+                    }`}
+                  >
+                    <div className="text-[11px] font-bold text-white truncate">{bg.name}</div>
+                    <div className="text-[9px] text-sky-300 truncate">{bg.location}</div>
+                    <div className="text-[9px] text-neutral-400 truncate">{bg.lighting}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* แถบเมนูหลักด้านล่าง (ลุค / ใบหน้า / ปรับรูปร่าง / ร่างกาย / ฉาก Google) */}
+        <div className="grid grid-cols-5 gap-1 pt-1 border-t border-white/10">
+          {[
+            { id: 'looks', label: 'ลุค/เมคอัพ', icon: Sparkles },
+            { id: 'face_skin', label: 'ใบหน้า/ผิว', icon: Wand2 },
+            { id: 'reshape', label: 'ปรับรูปร่าง', icon: Sliders },
+            { id: 'body', label: 'ร่างกาย', icon: User },
+            { id: 'bg_google', label: 'ฉาก Google', icon: MapPin },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id as MainToolTab)}
+                className={`py-1.5 rounded-lg flex flex-col items-center gap-0.5 text-[10px] transition ${
+                  active ? 'text-[#f6d87e] font-bold bg-[#134632]' : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                <Icon className="w-4 h-4"/>
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* ปุ่มบันทึกเป็นค่าที่กำหนดไว้ล่วงหน้า (เหมือน CapCut ด้านล่างสุด) */}
+        <button
+          type="button"
+          onClick={handleSavePresetPermanent}
+          className="w-full py-2.5 rounded-xl font-bold text-xs bg-gradient-to-r from-[#f6d87e] to-[#d4af37] text-[#134632] flex items-center justify-center gap-1.5 shadow-md hover:brightness-105 transition"
+        >
+          {savedNotice ? (
+            <>
+              <CheckCircle2 className="w-4 h-4"/>
+              <span>บันทึกเป็นค่าที่กำหนดไว้ล่วงหน้าเรียบร้อย!</span>
+            </>
+          ) : (
+            <>
+              <Save className="w-4 h-4"/>
+              <span>บันทึกเป็นค่าที่กำหนดไว้ล่วงหน้า (ใช้ได้ทุกโหมด)</span>
+            </>
+          )}
+        </button>
+      </div>
+    </div>
+  );
+}

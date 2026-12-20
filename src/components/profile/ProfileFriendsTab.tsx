@@ -1,0 +1,182 @@
+import React, { useMemo, useState } from 'react';
+import { MessageCircle, Search, UserCheck, UserPlus, Users } from 'lucide-react';
+import { FeedPersonAvatar } from '../feed/FeedArtwork';
+import type {
+  FriendRelationStatus,
+  ProfileCommunityPerson,
+  ProfileTargetDescriptor,
+} from './profileExtrasStorage';
+
+interface ProfileFriendsTabProps {
+  people: ProfileCommunityPerson[];
+  friendStatuses: Record<string, FriendRelationStatus>;
+  onToggleFriend: (personName: string) => void;
+  onOpenPersonProfile: (target: ProfileTargetDescriptor) => void;
+  onMessagePerson: (personName: string) => void;
+}
+
+export const ProfileFriendsTab: React.FC<ProfileFriendsTabProps> = ({
+  people,
+  friendStatuses,
+  onToggleFriend,
+  onOpenPersonProfile,
+  onMessagePerson,
+}) => {
+  const [query, setQuery] = useState('');
+  const [filterMode, setFilterMode] = useState<'all' | 'mutual'>('all');
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return people.filter((person) => {
+      if (filterMode === 'mutual' && person.mutualFriends < 15) return false;
+      if (!q) return true;
+      return (
+        person.name.toLowerCase().includes(q) ||
+        person.roleTitle.toLowerCase().includes(q) ||
+        person.intro.currentCity.toLowerCase().includes(q)
+      );
+    });
+  }, [people, query, filterMode]);
+
+  return (
+    <section
+      aria-label="รายชื่อเพื่อน"
+      className="bg-white/95 rounded-[24px] p-4 sm:p-5 border border-[#EED8DC] shadow-[0_12px_30px_-16px_rgba(27,67,50,0.16)] space-y-4"
+    >
+      {/* Header + Search Bar (Facebook Friends Header) */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h3 className="text-lg font-extrabold text-[#1B4332]">เพื่อน</h3>
+          <p className="text-xs font-medium text-[#4C6B5D] tabular-nums">
+            ทั้งหมด {people.length} คน · แตะที่ชื่อหรือรูปเพื่อเปิดหน้าโปรไฟล์
+          </p>
+        </div>
+
+        <div className="relative w-full sm:w-64">
+          <Search className="w-4 h-4 text-[#5C7468] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="ค้นหาเพื่อน..."
+            className="w-full min-h-[40px] pl-9 pr-3 rounded-full bg-[#FDF2F4] border border-[#EED0D6] text-xs sm:text-sm text-[#1B4332] placeholder:text-[#6B8075] focus:outline-none focus:border-[#D4AF37]"
+          />
+        </div>
+      </div>
+
+      {/* Sub-tabs */}
+      <div className="flex items-center gap-2 border-b border-[#F4E2E6] pb-3">
+        <button
+          type="button"
+          onClick={() => setFilterMode('all')}
+          className={`min-h-[36px] px-3.5 rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+            filterMode === 'all'
+              ? 'bg-[#1B4332] text-[#F5DC8E] border border-[#D4AF37]'
+              : 'bg-[#FDF2F4] text-[#1B4332] hover:bg-[#F8E2E7]'
+          }`}
+        >
+          เพื่อนทั้งหมด ({people.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setFilterMode('mutual')}
+          className={`min-h-[36px] px-3.5 rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+            filterMode === 'mutual'
+              ? 'bg-[#1B4332] text-[#F5DC8E] border border-[#D4AF37]'
+              : 'bg-[#FDF2F4] text-[#1B4332] hover:bg-[#F8E2E7]'
+          }`}
+        >
+          เพื่อนร่วมกัน
+        </button>
+      </div>
+
+      {/* 2-Column Facebook Friends Card Grid */}
+      {filtered.length === 0 ? (
+        <div className="py-10 rounded-2xl bg-[#FDF2F4] border border-dashed border-[#D4AF37]/55 text-center space-y-1.5">
+          <Users className="w-8 h-8 text-[#C49B33] mx-auto" />
+          <p className="text-sm font-bold text-[#1B4332]">ไม่พบเพื่อนที่ตรงกับคำค้นหา</p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {filtered.map((person) => {
+            const status = friendStatuses[person.name] ?? person.defaultRelation;
+            return (
+              <div
+                key={person.id}
+                className="flex items-center justify-between gap-3 p-3 rounded-2xl border border-[#EED8DC] bg-[#FFFDFD] hover:border-[#D4AF37]/80 transition-colors"
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenPersonProfile({
+                      isOwner: false,
+                      authorName: person.name,
+                      authorAvatar: person.avatarVariant,
+                    })
+                  }
+                  className="flex items-center gap-3 min-w-0 text-left group cursor-pointer flex-1"
+                >
+                  <div className="rounded-2xl p-[2px] bg-gradient-to-br from-[#ECD282] to-[#C89B2D] shrink-0">
+                    <div className="rounded-[14px] overflow-hidden bg-white">
+                      <FeedPersonAvatar
+                        variant={person.avatarVariant}
+                        name={person.name}
+                        sizeClass="w-16 h-16"
+                      />
+                    </div>
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm sm:text-[15px] font-extrabold text-[#1B4332] group-hover:underline truncate">
+                      {person.name}
+                    </p>
+                    <p className="text-xs font-medium text-[#4C6B5D] truncate">{person.roleTitle}</p>
+                    <p className="text-[11px] font-semibold text-[#5C7468] mt-0.5 tabular-nums">
+                      มีเพื่อนร่วมกัน {person.mutualFriends} คน
+                    </p>
+                  </div>
+                </button>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onToggleFriend(person.name)}
+                    className={`min-h-[36px] px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                      status === 'friend'
+                        ? 'bg-[#FDF2F4] hover:bg-[#F8E2E7] text-[#1B4332] border border-[#D4AF37]/60'
+                        : status === 'requested'
+                          ? 'bg-[#FFF7F8] text-[#9C761C] border border-[#D4AF37]'
+                          : 'bg-[#D4AF37] hover:bg-[#C39B28] text-white'
+                    }`}
+                  >
+                    {status === 'friend' ? (
+                      <>
+                        <UserCheck className="w-3.5 h-3.5 text-[#C49B33]" />
+                        <span>เพื่อน</span>
+                      </>
+                    ) : status === 'requested' ? (
+                      <span>ส่งคำขอแล้ว</span>
+                    ) : (
+                      <>
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>เพิ่มเพื่อน</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onMessagePerson(person.name)}
+                    aria-label={`ส่งข้อความถึง ${person.name}`}
+                    title={`ส่งข้อความถึง ${person.name}`}
+                    className="min-w-[36px] min-h-[36px] rounded-xl bg-[#FDF2F4] hover:bg-[#F8E2E7] text-[#1B4332] border border-[#EED0D6] flex items-center justify-center cursor-pointer"
+                  >
+                    <MessageCircle className="w-4 h-4 text-[#C49B33]" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+};

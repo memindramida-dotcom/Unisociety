@@ -1,0 +1,37 @@
+# SoloHost Configuration Options for PopSocial Hub — UniSociety
+app:
+  name: "PopSocial Hub — UniSociety"
+  slug: "popsocial-hub-unisociety"
+  description: "PopSocial Hub inside the UniSociety Human-First Super-Ecosystem with Vite + React + TypeScript and Express AI server."
+  port: 3000
+
+options:
+  - name: APP_PORT
+    type: number
+    label: "Host Port"
+    default: 3000
+    required: true
+    description: "External port mapped to the application's internal port 3000."
+
+  - name: GEMINI_API_KEY
+    type: password
+    label: "Gemini API Key"
+    required: true
+    description: "Google Gemini API key required for server-side Pink Tikky AI News Analyst and neural TTS routes."
+
+  - name: APP_URL
+    type: string
+    label: "Public App URL"
+    default: "http://localhost:3000"
+    required: false
+    description: "Public base URL where PopSocial Hub — UniSociety is accessible."
+
+  - name: NODE_ENV
+    type: select
+    label: "Runtime Environment"
+    default: "production"
+    required: false
+    options:
+      - "production"
+      - "development"
+    description: "Server execution mode (use production for SoloHost deployment)."

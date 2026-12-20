@@ -1,0 +1,629 @@
+{
+  "entities": {
+    "UserAccountProfile": {
+      "title": "UserAccountProfile",
+      "description": "Synchronized PopSocial user account identity, avatar, cover photo, and hidden seed state across Desktop and Mobile devices.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the account owner (immutable)."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Public display name shown across PopSocial Hub, Feed, Stories, and Profile."
+        },
+        "roleTitle": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Creator or member role subtitle."
+        },
+        "followerSummary": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Compact follower summary label."
+        },
+        "kycStatus": {
+          "type": "string",
+          "enum": ["verified", "pending", "unverified"],
+          "description": "Identity verification status (immutable by client updates)."
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 450000,
+          "description": "Synced profile avatar URL or optimized data URL."
+        },
+        "coverUrl": {
+          "type": "string",
+          "maxLength": 450000,
+          "description": "Synced cover photo URL or optimized data URL."
+        },
+        "hiddenSeedPostIds": {
+          "type": "array",
+          "description": "IDs of initial seed posts hidden, archived, or deleted by this user (max 100)."
+        },
+        "hiddenSeedStoryIds": {
+          "type": "array",
+          "description": "IDs of initial seed stories hidden or deleted by this user (max 100)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "displayName",
+        "roleTitle",
+        "followerSummary",
+        "kycStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserFeedPost": {
+      "title": "UserFeedPost",
+      "description": "A synchronized Feed Post belonging to the authenticated user (active, archived, or trashed), including media framing, overlays, music track, and manual audio mix settings.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "postId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique post identifier."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "archived", "trashed"],
+          "description": "Lifecycle state of the post across Feed, Archive, and Trash."
+        },
+        "createdAtMs": {
+          "type": "number",
+          "description": "Client epoch timestamp in milliseconds for chronological ordering."
+        },
+        "archivedAtMs": {
+          "type": "number",
+          "description": "Epoch timestamp in milliseconds when moved to archive."
+        },
+        "trashedAtMs": {
+          "type": "number",
+          "description": "Epoch timestamp in milliseconds when moved to trash."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Native Firestore map storing the FeedPost structure (text, media, musicTrack, audioMix, privacy, comments, reactions)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "postId",
+        "status",
+        "createdAtMs",
+        "payload",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserStoryItem": {
+      "title": "UserStoryItem",
+      "description": "A synchronized Story item (active 24h Feed or archived in Story Archive) including framing, effects, overlays, music track, and manual audio mix settings.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "storyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique story identifier."
+        },
+        "bucket": {
+          "type": "string",
+          "enum": ["active", "archived"],
+          "description": "Whether story is currently active on Feed (24h window) or stored in Story Archive."
+        },
+        "createdAtMs": {
+          "type": "number",
+          "description": "Epoch timestamp in milliseconds when story was published."
+        },
+        "archivedAtMs": {
+          "type": "number",
+          "description": "Epoch timestamp in milliseconds when story moved to Story Archive."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Native Firestore map storing the FeedStoryItem data."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "storyId",
+        "bucket",
+        "createdAtMs",
+        "payload",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPopClipItem": {
+      "title": "UserPopClipItem",
+      "description": "A synchronized PopClips short video entry created by the authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "clipId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique PopClip identifier."
+        },
+        "createdAtMs": {
+          "type": "number",
+          "description": "Epoch timestamp in milliseconds when clip was created."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Native Firestore map storing the FeedPopClipItem data."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "clipId",
+        "createdAtMs",
+        "payload",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserProfilePhoto": {
+      "title": "UserProfilePhoto",
+      "description": "An individual profile photo, cover photo, or custom album photo stored in its own document to stay safely within Firestore 1MB limits.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "photoId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique photo identifier."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["profile", "cover", "album"],
+          "description": "Photo category."
+        },
+        "albumId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Parent custom album ID when kind is album."
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 450000,
+          "description": "Synced image URL or compressed data URL."
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional photo caption."
+        },
+        "privacy": {
+          "type": "string",
+          "enum": ["public", "followers", "only-me"],
+          "description": "Photo visibility setting."
+        },
+        "createdAtMs": {
+          "type": "number",
+          "description": "Epoch timestamp in milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "photoId",
+        "kind",
+        "url",
+        "privacy",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserGalleryMeta": {
+      "title": "UserGalleryMeta",
+      "description": "Lightweight metadata for custom photo albums and system album engagement counters.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "customAlbums": {
+          "type": "array",
+          "description": "List of custom album metadata objects (max 50)."
+        },
+        "systemEngagement": {
+          "type": "object",
+          "description": "Engagement state for profile, cover, and uploads system albums."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "customAlbums",
+        "systemEngagement",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserMediaChunk": {
+      "title": "UserMediaChunk",
+      "description": "An immutable base64 video chunk belonging to a user's uploaded video so real playable video syncs across Desktop and Mobile safely within Firestore 1MB document limits.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "mediaId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent media identifier."
+        },
+        "chunkIndex": {
+          "type": "integer",
+          "description": "Zero-based index of this video chunk (0..19)."
+        },
+        "totalChunks": {
+          "type": "integer",
+          "description": "Total number of chunks for this video (1..20)."
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Video MIME type (e.g. video/mp4)."
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 700000,
+          "description": "Base64-encoded video slice."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (immutable)."
+        }
+      },
+      "required": [
+        "ownerId",
+        "mediaId",
+        "chunkIndex",
+        "totalChunks",
+        "mimeType",
+        "data",
+        "createdAt"
+      ]
+    },
+    "UserLegalConsent": {
+      "title": "UserLegalConsent",
+      "description": "Immutable, tamper-evident Legal & Trust Charter consent or withdrawal audit record with SHA-256 charter content digest and server timestamp.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "consentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique consent event document ID."
+        },
+        "receiptId": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 64,
+          "pattern": "^UNI-CHARTER-[0-9]{4}-[A-Z0-9]{6,16}$",
+          "description": "Cryptographically generated consent receipt identifier."
+        },
+        "charterVersion": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 20,
+          "pattern": "^[0-9]{4}\\.[0-9]+$",
+          "description": "Exact Legal & Trust Charter edition accepted or withdrawn."
+        },
+        "charterContentHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "Lowercase hexadecimal SHA-256 digest of the canonical Charter text."
+        },
+        "action": {
+          "type": "string",
+          "enum": ["accepted", "withdrawn"],
+          "description": "Whether this immutable audit event records acceptance or GDPR Art. 7(3) withdrawal."
+        },
+        "acceptedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name recorded at time of consent action."
+        },
+        "language": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "description": "Interface language active at consent time."
+        },
+        "privacySectionsCount": {
+          "type": "integer",
+          "description": "Number of Privacy Policy sections covered (1..50)."
+        },
+        "termsSectionsCount": {
+          "type": "integer",
+          "description": "Number of Terms of Service sections covered (1..50)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server-authoritative timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "consentId",
+        "receiptId",
+        "charterVersion",
+        "charterContentHash",
+        "action",
+        "acceptedBy",
+        "language",
+        "privacySectionsCount",
+        "termsSectionsCount",
+        "createdAt"
+      ]
+    },
+    "PublicUserProfile": {
+      "title": "PublicUserProfile",
+      "description": "Publicly readable community member profile with display name, avatar, Pi username, Human-First liveness verification, and KYC status (Zero-PII).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "roleTitle": { "type": "string", "maxLength": 160 },
+        "avatarUrl": { "type": "string", "maxLength": 450000 },
+        "piUsername": { "type": "string", "maxLength": 64 },
+        "piVerified": { "type": "boolean" },
+        "humanVerified": { "type": "boolean" },
+        "kycStatus": { "type": "string", "enum": ["verified", "pending", "unverified"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "visibility", "displayName", "roleTitle", "piVerified", "humanVerified", "kycStatus", "createdAt", "updatedAt"]
+    },
+    "GlobalFeedPost": {
+      "title": "GlobalFeedPost",
+      "description": "Shared public community post visible across all devices and users.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "createdAtMs": { "type": "number" },
+        "likesCount": { "type": "integer" },
+        "commentsCount": { "type": "integer" },
+        "payload": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "ownerId", "visibility", "createdAtMs", "likesCount", "commentsCount", "payload", "createdAt", "updatedAt"]
+    },
+    "GlobalPostComment": {
+      "title": "GlobalPostComment",
+      "description": "Shared public comment on a global community post.",
+      "type": "object",
+      "properties": {
+        "commentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "authorAvatarUrl": { "type": "string", "maxLength": 450000 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["commentId", "postId", "ownerId", "visibility", "authorName", "text", "createdAtMs", "createdAt", "updatedAt"]
+    },
+    "GlobalStoryItem": {
+      "title": "GlobalStoryItem",
+      "description": "Shared public 24-hour story visible across users.",
+      "type": "object",
+      "properties": {
+        "storyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "createdAtMs": { "type": "number" },
+        "payload": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storyId", "ownerId", "visibility", "createdAtMs", "payload", "createdAt", "updatedAt"]
+    },
+    "GlobalPopClipItem": {
+      "title": "GlobalPopClipItem",
+      "description": "Shared public PopClip visible across users.",
+      "type": "object",
+      "properties": {
+        "clipId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "createdAtMs": { "type": "number" },
+        "payload": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["clipId", "ownerId", "visibility", "createdAtMs", "payload", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccountProfile" },
+      "description": "Owner-scoped account profile, avatar, cover photo, and hidden seed state."
+    },
+    "/users/{userId}/posts/{postId}": {
+      "schema": { "$ref": "#/entities/UserFeedPost" },
+      "description": "Owner-scoped synchronized Feed posts (active, archived, trashed)."
+    },
+    "/users/{userId}/stories/{storyId}": {
+      "schema": { "$ref": "#/entities/UserStoryItem" },
+      "description": "Owner-scoped synchronized Stories (24h active Feed and Story Archive)."
+    },
+    "/users/{userId}/clips/{clipId}": {
+      "schema": { "$ref": "#/entities/UserPopClipItem" },
+      "description": "Owner-scoped synchronized PopClips items."
+    },
+    "/users/{userId}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/UserProfilePhoto" },
+      "description": "Owner-scoped individual profile, cover, and custom album photos."
+    },
+    "/users/{userId}/gallery/{docId}": {
+      "schema": { "$ref": "#/entities/UserGalleryMeta" },
+      "description": "Owner-scoped album metadata and system album engagement."
+    },
+    "/users/{userId}/mediaChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/UserMediaChunk" },
+      "description": "Owner-scoped immutable video chunks for real cross-device video playback."
+    },
+    "/users/{userId}/legalConsents/{consentId}": {
+      "schema": { "$ref": "#/entities/UserLegalConsent" },
+      "description": "Owner-scoped immutable append-only Legal & Trust Charter consent and withdrawal audit records."
+    },
+    "/publicProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicUserProfile" },
+      "description": "Publicly readable community profile with real KYC, Pi username, and Human-First verification badges."
+    },
+    "/globalPosts/{postId}": {
+      "schema": { "$ref": "#/entities/GlobalFeedPost" },
+      "description": "Shared public community feed posts visible across devices and accounts."
+    },
+    "/globalPosts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/GlobalPostComment" },
+      "description": "Shared public comments on global community posts."
+    },
+    "/globalStories/{storyId}": {
+      "schema": { "$ref": "#/entities/GlobalStoryItem" },
+      "description": "Shared public 24-hour stories visible across users."
+    },
+    "/globalClips/{clipId}": {
+      "schema": { "$ref": "#/entities/GlobalPopClipItem" },
+      "description": "Shared public PopClips visible across users."
+    }
+  }
+}

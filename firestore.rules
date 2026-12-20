@@ -1,0 +1,994 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Security Primitives
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function hasParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function isValidStringList(val, maxItems) {
+      return val is list &&
+        val.size() <= maxItems &&
+        (val.size() == 0 || (val[0] is string && val[0].size() <= 128));
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'displayName',
+          'roleTitle',
+          'followerSummary',
+          'kycStatus',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'displayName',
+          'roleTitle',
+          'followerSummary',
+          'kycStatus',
+          'avatarUrl',
+          'coverUrl',
+          'hiddenSeedPostIds',
+          'hiddenSeedStoryIds',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.ownerId) &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 120 &&
+        data.roleTitle is string &&
+        data.roleTitle.size() <= 160 &&
+        data.followerSummary is string &&
+        data.followerSummary.size() <= 120 &&
+        data.kycStatus in ['verified', 'pending', 'unverified'] &&
+        (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 450000)) &&
+        (!('coverUrl' in data) || (data.coverUrl is string && data.coverUrl.size() <= 450000)) &&
+        (!('hiddenSeedPostIds' in data) || isValidStringList(data.hiddenSeedPostIds, 100)) &&
+        (!('hiddenSeedStoryIds' in data) || isValidStringList(data.hiddenSeedStoryIds, 100)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPost(data, postId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'postId',
+          'status',
+          'createdAtMs',
+          'payload',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'postId',
+          'status',
+          'createdAtMs',
+          'archivedAtMs',
+          'trashedAtMs',
+          'payload',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.ownerId) &&
+        data.postId is string &&
+        data.postId == postId &&
+        isValidId(data.postId) &&
+        data.status in ['active', 'archived', 'trashed'] &&
+        data.createdAtMs is number &&
+        data.createdAtMs > 0 &&
+        (!('archivedAtMs' in data) || (data.archivedAtMs is number && data.archivedAtMs >= 0)) &&
+        (!('trashedAtMs' in data) || (data.trashedAtMs is number && data.trashedAtMs >= 0)) &&
+        data.payload is map &&
+        data.payload.keys().size() <= 45 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserStory(data, storyId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'storyId',
+          'bucket',
+          'createdAtMs',
+          'payload',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'storyId',
+          'bucket',
+          'createdAtMs',
+          'archivedAtMs',
+          'payload',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.ownerId) &&
+        data.storyId is string &&
+        data.storyId == storyId &&
+        isValidId(data.storyId) &&
+        data.bucket in ['active', 'archived'] &&
+        data.createdAtMs is number &&
+        data.createdAtMs > 0 &&
+        (!('archivedAtMs' in data) || (data.archivedAtMs is number && data.archivedAtMs >= 0)) &&
+        data.payload is map &&
+        data.payload.keys().size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserClip(data, clipId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'clipId',
+          'createdAtMs',
+          'payload',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'clipId',
+          'createdAtMs',
+          'payload',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.ownerId) &&
+        data.clipId is string &&
+        data.clipId == clipId &&
+        isValidId(data.clipId) &&
+        data.createdAtMs is number &&
+        data.createdAtMs > 0 &&
+        data.payload is map &&
+        data.payload.keys().size() <= 30 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPhoto(data, photoId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'photoId',
+          'kind',
+          'url',
+          'privacy',
+          'createdAtMs',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'photoId',
+          'kind',
+          'albumId',
+          'url',
+          'caption',
+          'privacy',
+          'createdAtMs',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.ownerId) &&
+        data.photoId is string &&
+        data.photoId == photoId &&
+        isValidId(data.photoId) &&
+        data.kind in ['profile', 'cover', 'album'] &&
+        (!('albumId' in data) || (data.albumId is string && data.albumId.size() <= 128)) &&
+        data.url is string &&
+        data.url.size() >= 1 &&
+        data.url.size() <= 450000 &&
+        (!('caption' in data) || (data.caption is string && data.caption.size() <= 500)) &&
+        data.privacy in ['public', 'followers', 'only-me'] &&
+        data.createdAtMs is number &&
+        data.createdAtMs > 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGalleryMeta(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'customAlbums',
+          'systemEngagement',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'customAlbums',
+          'systemEngagement',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.ownerId) &&
+        data.customAlbums is list &&
+        data.customAlbums.size() <= 50 &&
+        (data.customAlbums.size() == 0 || data.customAlbums[0] is map) &&
+        data.systemEngagement is map &&
+        data.systemEngagement.keys().size() <= 10 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMediaChunk(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'mediaId',
+          'chunkIndex',
+          'totalChunks',
+          'mimeType',
+          'data',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'mediaId',
+          'chunkIndex',
+          'totalChunks',
+          'mimeType',
+          'data',
+          'createdAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.ownerId) &&
+        data.mediaId is string &&
+        isValidId(data.mediaId) &&
+        data.chunkIndex is int &&
+        data.chunkIndex >= 0 &&
+        data.chunkIndex < 20 &&
+        data.totalChunks is int &&
+        data.totalChunks >= 1 &&
+        data.totalChunks <= 20 &&
+        data.chunkIndex < data.totalChunks &&
+        data.mimeType is string &&
+        data.mimeType.size() >= 1 &&
+        data.mimeType.size() <= 80 &&
+        data.data is string &&
+        data.data.size() >= 1 &&
+        data.data.size() <= 700000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidLegalConsent(data, consentId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'consentId',
+          'receiptId',
+          'charterVersion',
+          'charterContentHash',
+          'action',
+          'acceptedBy',
+          'language',
+          'privacySectionsCount',
+          'termsSectionsCount',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'consentId',
+          'receiptId',
+          'charterVersion',
+          'charterContentHash',
+          'action',
+          'acceptedBy',
+          'language',
+          'privacySectionsCount',
+          'termsSectionsCount',
+          'createdAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.ownerId) &&
+        data.consentId is string &&
+        data.consentId == consentId &&
+        isValidId(data.consentId) &&
+        data.receiptId is string &&
+        data.receiptId.size() >= 10 &&
+        data.receiptId.size() <= 64 &&
+        data.receiptId.matches('^UNI-CHARTER-[0-9]{4}-[A-Z0-9]{6,16}$') &&
+        data.charterVersion is string &&
+        data.charterVersion.size() >= 3 &&
+        data.charterVersion.size() <= 20 &&
+        data.charterVersion.matches('^[0-9]{4}\\.[0-9]+$') &&
+        data.charterContentHash is string &&
+        data.charterContentHash.size() == 64 &&
+        data.charterContentHash.matches('^[a-f0-9]{64}$') &&
+        data.action in ['accepted', 'withdrawn'] &&
+        data.acceptedBy is string &&
+        data.acceptedBy.size() >= 1 &&
+        data.acceptedBy.size() <= 120 &&
+        data.language is string &&
+        data.language.size() >= 1 &&
+        data.language.size() <= 16 &&
+        data.privacySectionsCount is int &&
+        data.privacySectionsCount >= 1 &&
+        data.privacySectionsCount <= 50 &&
+        data.termsSectionsCount is int &&
+        data.termsSectionsCount >= 1 &&
+        data.termsSectionsCount <= 50 &&
+        data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection 1: /users/{userId} (Account Root Profile)
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().kycStatus == existing().kycStatus &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName',
+            'roleTitle',
+            'followerSummary',
+            'avatarUrl',
+            'coverUrl',
+            'hiddenSeedPostIds',
+            'hiddenSeedStoryIds',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // =======================================================================
+      // Collection 2: /users/{userId}/posts/{postId}
+      // =======================================================================
+      match /posts/{postId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(postId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(postId) &&
+          isValidUserPost(incoming(), postId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(postId) &&
+          isValidUserPost(incoming(), postId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().postId == existing().postId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().createdAtMs == existing().createdAtMs &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId) &&
+          (
+            // Action: Edit post content, comments, reactions, privacy, or audio/media framing
+            incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt']) ||
+            // Action: Archive, Trash, or Restore post lifecycle state
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'archivedAtMs', 'trashedAtMs', 'payload', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(postId) &&
+          hasParentUser(userId);
+      }
+
+      // =======================================================================
+      // Collection 3: /users/{userId}/stories/{storyId}
+      // =======================================================================
+      match /stories/{storyId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(storyId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(storyId) &&
+          isValidUserStory(incoming(), storyId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(storyId) &&
+          isValidUserStory(incoming(), storyId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().storyId == existing().storyId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().createdAtMs == existing().createdAtMs &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId) &&
+          (
+            // Action: Update story privacy or metadata
+            incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt']) ||
+            // Action: Transition between 24h active Feed and Story Archive
+            incoming().diff(existing()).affectedKeys().hasOnly(['bucket', 'archivedAtMs', 'payload', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(storyId) &&
+          hasParentUser(userId);
+      }
+
+      // =======================================================================
+      // Collection 4: /users/{userId}/clips/{clipId}
+      // =======================================================================
+      match /clips/{clipId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(clipId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(clipId) &&
+          isValidUserClip(incoming(), clipId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(clipId) &&
+          isValidUserClip(incoming(), clipId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().clipId == existing().clipId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().createdAtMs == existing().createdAtMs &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt']);
+
+        allow delete: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(clipId) &&
+          hasParentUser(userId);
+      }
+
+      // =======================================================================
+      // Collection 5: /users/{userId}/photos/{photoId}
+      // =======================================================================
+      match /photos/{photoId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(photoId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(photoId) &&
+          isValidUserPhoto(incoming(), photoId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(photoId) &&
+          isValidUserPhoto(incoming(), photoId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().photoId == existing().photoId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().createdAtMs == existing().createdAtMs &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'privacy', 'albumId', 'updatedAt']);
+
+        allow delete: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(photoId) &&
+          hasParentUser(userId);
+      }
+
+      // =======================================================================
+      // Collection 6: /users/{userId}/gallery/{docId}
+      // =======================================================================
+      match /gallery/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(docId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          isValidGalleryMeta(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          isValidGalleryMeta(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['customAlbums', 'systemEngagement', 'updatedAt']);
+
+        allow delete: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          hasParentUser(userId);
+      }
+
+      // =======================================================================
+      // Collection 7: /users/{userId}/mediaChunks/{chunkId}
+      // =======================================================================
+      match /mediaChunks/{chunkId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(chunkId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(chunkId) &&
+          isValidMediaChunk(incoming()) &&
+          incoming().createdAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if false;
+
+        allow delete: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(chunkId) &&
+          hasParentUser(userId);
+      }
+
+      // =======================================================================
+      // Collection 8: /users/{userId}/legalConsents/{consentId} (Immutable Audit Trail)
+      // =======================================================================
+      match /legalConsents/{consentId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(consentId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(consentId) &&
+          isValidLegalConsent(incoming(), consentId) &&
+          incoming().createdAt == request.time &&
+          hasParentUser(userId);
+
+        // Append-only legal audit trail: past acceptance/withdrawal records cannot be edited or erased
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    // =========================================================================
+    // Shared Community Validation Blueprints (Zero-PII Public Collections)
+    // =========================================================================
+    function isValidPublicProfile(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'visibility',
+          'displayName',
+          'roleTitle',
+          'piVerified',
+          'humanVerified',
+          'kycStatus',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId',
+          'visibility',
+          'displayName',
+          'roleTitle',
+          'avatarUrl',
+          'piUsername',
+          'piVerified',
+          'humanVerified',
+          'kycStatus',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.visibility == 'public' &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 120 &&
+        data.roleTitle is string &&
+        data.roleTitle.size() <= 160 &&
+        (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 450000)) &&
+        (!('piUsername' in data) || (data.piUsername is string && data.piUsername.size() <= 64)) &&
+        data.piVerified is bool &&
+        data.humanVerified is bool &&
+        data.kycStatus in ['verified', 'pending', 'unverified'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGlobalPost(data, postId) {
+      return data.keys().hasAll([
+          'postId',
+          'ownerId',
+          'visibility',
+          'createdAtMs',
+          'likesCount',
+          'commentsCount',
+          'payload',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'postId',
+          'ownerId',
+          'visibility',
+          'createdAtMs',
+          'likesCount',
+          'commentsCount',
+          'payload',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.postId is string &&
+        data.postId == postId &&
+        isValidId(data.postId) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.visibility == 'public' &&
+        data.createdAtMs is number &&
+        data.createdAtMs >= 1600000000000 &&
+        data.createdAtMs <= 4102444800000 &&
+        data.likesCount is int &&
+        data.likesCount >= 0 &&
+        data.likesCount <= 10000000 &&
+        data.commentsCount is int &&
+        data.commentsCount >= 0 &&
+        data.commentsCount <= 10000000 &&
+        data.payload is map &&
+        data.payload.size() >= 1 &&
+        data.payload.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGlobalComment(data, postId, commentId) {
+      return data.keys().hasAll([
+          'commentId',
+          'postId',
+          'ownerId',
+          'visibility',
+          'authorName',
+          'text',
+          'createdAtMs',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'commentId',
+          'postId',
+          'ownerId',
+          'visibility',
+          'authorName',
+          'authorAvatarUrl',
+          'text',
+          'createdAtMs',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.commentId is string &&
+        data.commentId == commentId &&
+        isValidId(data.commentId) &&
+        data.postId is string &&
+        data.postId == postId &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.visibility == 'public' &&
+        data.authorName is string &&
+        data.authorName.size() >= 1 &&
+        data.authorName.size() <= 120 &&
+        (!('authorAvatarUrl' in data) || (data.authorAvatarUrl is string && data.authorAvatarUrl.size() <= 450000)) &&
+        data.text is string &&
+        data.text.size() >= 1 &&
+        data.text.size() <= 2000 &&
+        data.createdAtMs is number &&
+        data.createdAtMs >= 1600000000000 &&
+        data.createdAtMs <= 4102444800000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGlobalStory(data, storyId) {
+      return data.keys().hasAll([
+          'storyId',
+          'ownerId',
+          'visibility',
+          'createdAtMs',
+          'payload',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'storyId',
+          'ownerId',
+          'visibility',
+          'createdAtMs',
+          'payload',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.storyId is string &&
+        data.storyId == storyId &&
+        isValidId(data.storyId) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.visibility == 'public' &&
+        data.createdAtMs is number &&
+        data.createdAtMs >= 1600000000000 &&
+        data.createdAtMs <= 4102444800000 &&
+        data.payload is map &&
+        data.payload.size() >= 1 &&
+        data.payload.size() <= 35 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGlobalClip(data, clipId) {
+      return data.keys().hasAll([
+          'clipId',
+          'ownerId',
+          'visibility',
+          'createdAtMs',
+          'payload',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'clipId',
+          'ownerId',
+          'visibility',
+          'createdAtMs',
+          'payload',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.clipId is string &&
+        data.clipId == clipId &&
+        isValidId(data.clipId) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.visibility == 'public' &&
+        data.createdAtMs is number &&
+        data.createdAtMs >= 1600000000000 &&
+        data.createdAtMs <= 4102444800000 &&
+        data.payload is map &&
+        data.payload.size() >= 1 &&
+        data.payload.size() <= 35 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection 9: /publicProfiles/{userId} (Shared Zero-PII Public Profiles & KYC)
+    // =========================================================================
+    match /publicProfiles/{userId} {
+      allow get: if isValidId(userId) && existing().visibility == 'public';
+      allow list: if existing().visibility == 'public';
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidPublicProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidPublicProfile(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'roleTitle',
+          'avatarUrl',
+          'piUsername',
+          'piVerified',
+          'humanVerified',
+          'kycStatus',
+          'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // =========================================================================
+    // Collection 10: /globalPosts/{postId} (Shared Cross-User Community Feed)
+    // =========================================================================
+    match /globalPosts/{postId} {
+      allow get: if isValidId(postId) && existing().visibility == 'public';
+      allow list: if existing().visibility == 'public';
+
+      allow create: if isVerifiedUser() &&
+        isValidId(postId) &&
+        incoming().ownerId == request.auth.uid &&
+        isValidGlobalPost(incoming(), postId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(postId) &&
+        isValidGlobalPost(incoming(), postId) &&
+        incoming().postId == existing().postId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().createdAtMs == existing().createdAtMs &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'payload',
+              'likesCount',
+              'commentsCount',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'likesCount',
+              'commentsCount',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(postId) &&
+        existing().ownerId == request.auth.uid;
+
+      // =======================================================================
+      // Collection 11: /globalPosts/{postId}/comments/{commentId}
+      // =======================================================================
+      match /comments/{commentId} {
+        allow get: if isValidId(postId) && isValidId(commentId) && existing().visibility == 'public';
+        allow list: if isValidId(postId) && existing().visibility == 'public';
+
+        allow create: if isVerifiedUser() &&
+          isValidId(postId) &&
+          isValidId(commentId) &&
+          exists(/databases/$(database)/documents/globalPosts/$(postId)) &&
+          isValidGlobalComment(incoming(), postId, commentId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedUser() &&
+          isValidId(postId) &&
+          isValidId(commentId) &&
+          existing().ownerId == request.auth.uid &&
+          isValidGlobalComment(incoming(), postId, commentId) &&
+          incoming().commentId == existing().commentId &&
+          incoming().postId == existing().postId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().createdAtMs == existing().createdAtMs &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['text', 'updatedAt']);
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(postId) &&
+          isValidId(commentId) &&
+          existing().ownerId == request.auth.uid;
+      }
+    }
+
+    // =========================================================================
+    // Collection 12: /globalStories/{storyId} (Shared Public 24h Stories)
+    // =========================================================================
+    match /globalStories/{storyId} {
+      allow get: if isValidId(storyId) && existing().visibility == 'public';
+      allow list: if existing().visibility == 'public';
+
+      allow create: if isVerifiedUser() &&
+        isValidId(storyId) &&
+        isValidGlobalStory(incoming(), storyId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(storyId) &&
+        existing().ownerId == request.auth.uid &&
+        isValidGlobalStory(incoming(), storyId) &&
+        incoming().storyId == existing().storyId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().createdAtMs == existing().createdAtMs &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt']);
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(storyId) &&
+        existing().ownerId == request.auth.uid;
+    }
+
+    // =========================================================================
+    // Collection 13: /globalClips/{clipId} (Shared Public PopClips)
+    // =========================================================================
+    match /globalClips/{clipId} {
+      allow get: if isValidId(clipId) && existing().visibility == 'public';
+      allow list: if existing().visibility == 'public';
+
+      allow create: if isVerifiedUser() &&
+        isValidId(clipId) &&
+        isValidGlobalClip(incoming(), clipId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(clipId) &&
+        existing().ownerId == request.auth.uid &&
+        isValidGlobalClip(incoming(), clipId) &&
+        incoming().clipId == existing().clipId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().createdAtMs == existing().createdAtMs &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt']);
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(clipId) &&
+        existing().ownerId == request.auth.uid;
+    }
+  }
+}
