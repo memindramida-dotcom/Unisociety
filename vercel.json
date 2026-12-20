@@ -1,8 +1,9 @@
 {
-  "rewrites": [
+  "redirects": [
     {
-      "source": "/((?!api/).*)",
-      "destination": "/index.html"
+      "source": "/(.*)",
+      "destination": "https://unisociety.memindramida.workers.dev/$1",
+      "permanent": true
     }
   ]
 }
