@@ -132,33 +132,9 @@ export const AccessibilityOverlays: React.FC<AccessibilityOverlaysProps> = ({
   }, []);
 
   const startVisionCamera = useCallback(async (): Promise<boolean> => {
-    if (visionStreamRef.current && visionVideoRef.current) {
-      setVisionCameraActive(true);
-      return true;
-    }
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      setVisionNote('อุปกรณ์นี้ไม่รองรับการเปิดกล้องหน้า');
-      return false;
-    }
-    try {
-      // Strictly audio: false so the front camera NEVER collides with the phone's voice microphone
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 } },
-        audio: false,
-      });
-      visionStreamRef.current = stream;
-      setVisionCameraActive(true);
-      window.setTimeout(() => {
-        if (visionVideoRef.current && visionStreamRef.current === stream) {
-          visionVideoRef.current.srcObject = stream;
-          void visionVideoRef.current.play().catch(() => {});
-        }
-      }, 60);
-      return true;
-    } catch {
-      setVisionNote('กรุณาอนุญาตกล้องหน้าเพื่อให้ Pink Tikky มองเห็นและช่วยอ่านริมฝีปากค่ะ');
-      return false;
-    }
+    setVisionCameraActive(false);
+    setVisionNote('ปิดการเข้าถึงกล้องเพื่อคุ้มครองความเป็นส่วนตัว Zero-PII ค่ะ');
+    return false;
   }, []);
 
   // Close modals on Escape key (desktop & Smart TV friendly)

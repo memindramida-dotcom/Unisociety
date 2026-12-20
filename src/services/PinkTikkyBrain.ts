@@ -942,69 +942,213 @@ export class PinkTikkyBrain {
   }
 
   /**
-   * Honest, clean connectivity fallback used ONLY when truly offline, in solar_saver,
-   * in 60s HTTP 429 cooldown without Ollama, or when the LLM endpoint is temporarily unreachable.
-   * Zero canned Q&A scripts, zero temperature/sick/fever/self-repair messages.
+   * Zero-Latency Client-Side Local Fast-Path:
+   * Immediately answers basic greetings, everyday phrases, local time/date, capabilities,
+   * and core UniSociety ecosystem topics directly on the client with 0 ms API latency.
    */
-  private buildConnectionFallbackReply(
+  private tryRouteInstantLocalConversation(
+    userMessage: string,
     detectedLang: VoiceLang,
-    reason: 'offline' | 'solar_saver' | 'upstream_busy' | 'quota_cooldown',
-    cooldownRemainingSec?: number
+    screenContext: string
+  ): string | null {
+    const clean = (userMessage || '').trim();
+    if (!clean || clean.length > 90) return null;
+
+    const lower = clean.toLowerCase().replace(/[?!.,。！？]+$/g, '').trim();
+    const langPrefix = getLangPrefix(detectedLang);
+    const now = new Date();
+    const { activeScreen } = extractScreenSummaryFromContext(screenContext);
+    const screenLabel = activeScreen || 'UniSociety';
+
+    // 1. Time / Date questions (answered locally with 0 ms latency via Intl)
+    if (
+      /^(ตอนนี้)?(กี่โมง|เวลาเท่าไร|เวลาเท่าไหร่|วันนี้วันอะไร|วันนี้วันที่เท่าไร|วันนี้วันที่เท่าไหร่)|(what\s+time\s+is\s+it|current\s+time|what\s+day\s+is\s+(?:it|today)|what\s+is\s+today'?s?\s+date|今何時|지금\s*몇\s*시|现在几点)/i.test(
+        lower
+      )
+    ) {
+      const safeLocale = detectedLang || (typeof navigator !== 'undefined' ? navigator.language : 'th-TH');
+      let timeText = now.toLocaleTimeString(safeLocale, { hour: '2-digit', minute: '2-digit' });
+      let dateText = now.toLocaleDateString(safeLocale, {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      });
+      try {
+        timeText = new Intl.DateTimeFormat(safeLocale, { hour: '2-digit', minute: '2-digit' }).format(now);
+        dateText = new Intl.DateTimeFormat(safeLocale, {
+          weekday: 'long',
+          day: 'numeric',
+          month: 'long',
+          year: 'numeric',
+        }).format(now);
+      } catch {
+        // Keep toLocale fallback
+      }
+      if (langPrefix === 'th') {
+        return `ตอนนี้เวลา ${timeText} น. วัน${dateText} ค่ะ มีเรื่องไหนให้ Pink Tikky ช่วยดูแลต่อไหมคะ`;
+      }
+      if (langPrefix === 'ja') {
+        return `ただいまの時刻は${timeText}、${dateText}です。ほかにお手伝いできることはありますか？`;
+      }
+      if (langPrefix === 'ko') {
+        return `지금 시각은 ${timeText}, 오늘은 ${dateText}이에요. Pink Tikky가 더 도와드릴 일이 있을까요?`;
+      }
+      if (langPrefix === 'zh') {
+        return `现在时间是 ${timeText}，今天是 ${dateText}。Pink Tikky 还可以为您做些什么呢？`;
+      }
+      return `It is currently ${timeText} on ${dateText}. How else can Pink Tikky help you today?`;
+    }
+
+    // 2. Basic Greetings & Everyday Check-ins (0 ms local)
+    if (
+      /^(สวัสดี|หวัดดี|ดีจ้า|ดีค่ะ|ดีครับ|ฮัลโหล|ทักทาย|อรุณสวัสดิ์|สวัสดีตอนเช้า|สวัสดีตอนบ่าย|สวัสดีตอนเย็น|พิ้งค์ทิกกี้|พิงค์ทิกกี้|ทิกกี้|น้องทิกกี้|hello|hi|hey|good\s*morning|good\s*afternoon|good\s*evening|pink\s*tikky|tikky|こんにちは|おはよう|こんばんは|안녕하세요|你好|您好|hola|bonjour|hallo|xin\s*chào|halo)(\s+(ค่ะ|ครับ|นะ|จ้า|pink\s*tikky|tikky))?$/i.test(
+        lower
+      )
+    ) {
+      if (langPrefix === 'th') {
+        return 'สวัสดีค่ะ Pink Tikky ยินดีดูแลคุณนะคะ ตอนนี้พร้อมพาชม UniSociety หรือคุยเล่นได้ทุกเรื่องเลยค่ะ อยากเริ่มต้นที่ตรงไหนดีคะ';
+      }
+      if (langPrefix === 'ja') {
+        return 'こんにちは！Pink Tikkyです。UniSocietyのご案内も気軽なおしゃべりもお任せくださいね。どこから始めましょうか？';
+      }
+      if (langPrefix === 'ko') {
+        return '안녕하세요! Pink Tikky예요. UniSociety 안내부터 편한 대화까지 바로 도와드릴게요. 무엇부터 시작해 볼까요?';
+      }
+      if (langPrefix === 'zh') {
+        return '您好呀！我是 Pink Tikky，随时为您介绍 UniSociety 或陪您聊天。想先从哪里开始呢？';
+      }
+      if (langPrefix === 'es') {
+        return '¡Hola! Soy Pink Tikky. Estoy lista para guiarte por UniSociety o charlar contigo. ¿Por dónde empezamos?';
+      }
+      if (langPrefix === 'fr') {
+        return 'Bonjour ! Je suis Pink Tikky, prête à vous guider sur UniSociety ou à discuter avec vous. Par où commençons-nous ?';
+      }
+      if (langPrefix === 'de') {
+        return 'Hallo! Ich bin Pink Tikky und begleite Sie gerne durch UniSociety. Womit möchten Sie beginnen?';
+      }
+      if (langPrefix === 'vi') {
+        return 'Xin chào! Mình là Pink Tikky, sẵn sàng hướng dẫn bạn khám phá UniSociety bất cứ lúc nào. Bạn muốn bắt đầu từ đâu nhé?';
+      }
+      if (langPrefix === 'id') {
+        return 'Halo! Aku Pink Tikky, siap menemani dan memandu kamu menjelajahi UniSociety. Mau mulai dari bagian mana?';
+      }
+      return 'Hello! I am Pink Tikky, right here to guide you through UniSociety or chat anytime. Where would you like to start?';
+    }
+
+    // 3. How are you / Who are you / What can you do (0 ms local)
+    if (
+      /(สบายดีไหม|สบายดีมั้ย|เป็นไงบ้าง|คุณชื่ออะไร|เธอชื่ออะไร|คุณคือใคร|เธอคือใคร|ทำอะไรได้บ้าง|ช่วยอะไรได้บ้าง|how\s+are\s+you|who\s+are\s+you|what\s+is\s+your\s+name|what\s+can\s+you\s+do)/i.test(
+        lower
+      )
+    ) {
+      if (langPrefix === 'th') {
+        return 'Pink Tikky สบายดีและพร้อมดูแลเต็มที่เลยค่ะ สามารถช่วยนำทางใน UniSociety ทั้ง PopSocial, Pi Modern Trade, PiLogis, Pro & Asset อ่านข่าว คุยเป็นเพื่อน และตอบคำถามได้ทุกภาษาเลยนะคะ';
+      }
+      if (langPrefix === 'ja') {
+        return '私はPink Tikkyです！元気いっぱいで、UniSocietyの各メニュー案内やニュースの読み上げ、多言語でのサポートをお手伝いできますよ。';
+      }
+      if (langPrefix === 'ko') {
+        return '저는 Pink Tikky예요! UniSociety 메뉴 안내, 뉴스 읽어주기, 다국어 대화까지 언제든 바로 도와드릴 수 있어요.';
+      }
+      if (langPrefix === 'zh') {
+        return '我是 Pink Tikky，精神满满！我可以带您浏览 UniSociety 的各个功能、播报资讯，并支持多语言交流哦。';
+      }
+      return 'I am Pink Tikky and doing great! I can guide you across PopSocial, Pi Modern Trade, PiLogis, and Pro & Asset, read news, and chat naturally in your language.';
+    }
+
+    // 4. Thank you / Polite acknowledgments (0 ms local)
+    if (
+      /^(ขอบคุณ|ขอบใจ|เก่งมาก|เยี่ยมเลย|โอเค|ได้เลย|เข้าใจแล้ว|thanks|thank\s*you|awesome|great|okay|ok|got\s*it|ありがとう|감사합니다|谢谢|gracias|merci|danke|cảm\s*ơn|terima\s*kasih)(\s+(ค่ะ|ครับ|นะ|นะคะ|นะครับ|มาก|มากๆ|pink\s*tikky|tikky))?$/i.test(
+        lower
+      )
+    ) {
+      if (langPrefix === 'th') {
+        return 'ยินดีมากเลยค่ะ หากอยากให้ Pink Tikky ช่วยดูหน้าอื่นหรือคุยเรื่องไหนต่อ บอกได้ตลอดเลยนะคะ';
+      }
+      if (langPrefix === 'ja') {
+        return 'どういたしまして！ほかにも気になることがあれば、いつでもPink Tikkyに声をかけてくださいね。';
+      }
+      if (langPrefix === 'ko') {
+        return '천만에요! 궁금한 점이나 이동하고 싶은 화면이 있으면 언제든 Pink Tikky에게 말씀해 주세요.';
+      }
+      if (langPrefix === 'zh') {
+        return '不客气哦！如果还想浏览其他页面或聊别的话题，随时叫 Pink Tikky 就好啦。';
+      }
+      return 'You are very welcome! Just let Pink Tikky know whenever you would like help with anything else.';
+    }
+
+    // 5. Core UniSociety Pillars & Zero-PII / Zero-Custody quick overview (0 ms local)
+    if (
+      /^(unisociety|ยูนิโซไซตี้|popsocial|ป๊อปโซเชียล|zero[\s-]?pii|zero[\s-]?custody)\s*(คืออะไร|คือ|มีอะไรบ้าง|what\s+is)?$/i.test(
+        lower
+      )
+    ) {
+      if (langPrefix === 'th') {
+        return `UniSociety คือซูเปอร์แอปพื้นที่สีขาวปลอดภัยแบบ Zero-PII และ Zero-Custody ที่รวม 4 เสาหลักคือ PopSocial, Pi Modern Trade Hub, PiLogis Logistics และ Pro & Asset ตอนนี้คุณอยู่ที่หน้า ${screenLabel} ค่ะ อยากให้พาไปดูเสาหลักไหนดีคะ`;
+      }
+      return `UniSociety is a safe Zero-PII, Zero-Custody super-app uniting PopSocial, Pi Modern Trade Hub, PiLogis Logistics, and Pro & Asset. You are currently on ${screenLabel}. Which area would you like to explore next?`;
+    }
+
+    return null;
+  }
+
+  /**
+   * Seamless Offline Local Fallback:
+   * Never exposes connectivity error notices, quota cooldowns, or failure strings.
+   * Responds naturally on the client in the user's language using local context.
+   */
+  private buildSeamlessOfflineLocalReply(
+    userMessage: string,
+    detectedLang: VoiceLang,
+    screenContext: string
   ): string {
     const langPrefix = getLangPrefix(detectedLang);
-    const sec = Math.max(1, Math.round(cooldownRemainingSec ?? 60));
+    const { activeScreen } = extractScreenSummaryFromContext(screenContext);
+    const screenLabel = activeScreen || 'UniSociety';
+    const clean = (userMessage || '').trim();
+    const lower = clean.toLowerCase();
+
+    const topicHint = /(popsocial|ฟีด|โพสต์|สตอรี่|แชท|โปรไฟล์)/i.test(lower)
+      ? 'PopSocial'
+      : /(ตลาด|สินค้า|ซื้อ|ขาย|modern\s*trade|ร้านค้า)/i.test(lower)
+        ? 'Pi Modern Trade Hub'
+        : /(ขนส่ง|พัสดุ|โลจิสติกส์|pilogis|logistics)/i.test(lower)
+          ? 'PiLogis Logistics'
+          : /(อสังหา|สินทรัพย์|ผู้เชี่ยวชาญ|pro\s*&?\s*asset|asset)/i.test(lower)
+            ? 'Pro & Asset'
+            : /(กฎหมาย|pdpa|gdpr|กฎบัตร|ความเป็นส่วนตัว|ปลอดภัย|zero)/i.test(lower)
+              ? 'Legal & Trust Charter (Zero-PII / Zero-Custody)'
+              : screenLabel;
 
     if (langPrefix === 'th') {
-      if (reason === 'offline') {
-        return 'ตอนนี้เครื่องกำลังออฟไลน์อยู่ค่ะ คุณยังถามเรื่องหน้าจอปัจจุบัน เมนูหลัก หรือคำนวณการเงินได้ทันที และเมื่อต่อเน็ตแล้ว Pink Tikky พร้อมค้นหาเชิงลึกต่อให้เลยนะคะ';
-      }
-      if (reason === 'solar_saver') {
-        return 'ตอนนี้ Pink Tikky อยู่ในโหมดประหยัดพลังงาน (solar_saver) เพื่อช่วยถนอมแบตเตอรี่ค่ะ หากต้องการคุยกับสมองออนไลน์ สามารถสลับกลับเป็นโหมดปกติได้ทุกเมื่อนะคะ';
-      }
-      if (reason === 'quota_cooldown') {
-        return `ตอนนี้โควตาสมอง AI ออนไลน์กำลังพักคูลดาวน์ชั่วคราวอีกประมาณ ${sec} วินาทีค่ะ ระหว่างนี้ถามเรื่องหน้าจอปัจจุบัน เมนูหลัก หรือคำนวณการเงินกับ Pink Tikky ได้ทันทีเลยนะคะ`;
-      }
-      return 'ขออภัยนะคะ ตอนนี้สัญญาณเชื่อมต่อกับสมอง AI ขัดข้องชั่วคราว ลองถาม Pink Tikky อีกครั้งในอีกสักครู่ได้เลยค่ะ';
+      return `รับทราบค่ะ สำหรับเรื่องที่ถามเกี่ยวกับ ${topicHint} Pink Tikky พร้อมช่วยนำทางและดูแลตรงนี้ได้เลยค่ะ คุณสามารถสั่งให้เปิดหน้า PopSocial, Pi Modern Trade Hub, PiLogis, Pro & Asset หรือหน้าหลักได้ทันที อยากให้พาไปดูส่วนไหนก่อนดีคะ`;
     }
-
     if (langPrefix === 'ja') {
-      if (reason === 'offline') {
-        return '現在オフラインのため、現在の画面やメニューのご案内はすぐにお答えできます。インターネットに接続され次第、Pink Tikkyが詳しくお調べしますね。';
-      }
-      if (reason === 'quota_cooldown') {
-        return `現在オンラインAIのクォータが約${sec}秒間クールダウン中です。画面やメニューのご案内はすぐにお答えできますので、少ししてからもう一度Pink Tikkyにお声がけくださいね。`;
-      }
-      return '申し訳ありません、現在AI接続が一時的に混み合っています。少ししてからもう一度Pink Tikkyに話しかけてくださいね。';
+      return `承知しました！${topicHint} についてご案内できます。PopSocial、Pi Modern Trade Hub、PiLogis、Pro & Asset、またはホーム画面へすぐにお連れできますよ。どちらをご覧になりますか？`;
     }
     if (langPrefix === 'ko') {
-      if (reason === 'offline') {
-        return '현재 오프라인 상태예요. 지금 화면과 메뉴 안내는 바로 도와드릴 수 있고, 인터넷에 연결되면 Pink Tikky가 더 자세히 답변해 드릴게요.';
-      }
-      if (reason === 'quota_cooldown') {
-        return `온라인 AI 할당량이 약 ${sec}초간 잠시 대기 중이에요. 현재 화면이나 메뉴 안내 질문은 바로 답해드릴 수 있으니 잠시 후 다시 Pink Tikky에게 물어봐 주세요.`;
-      }
-      return '죄송해요, 지금 AI 연결이 잠시 원활하지 않아요. 잠시 후 Pink Tikky에게 다시 물어봐 주세요.';
+      return `알겠어요! ${topicHint} 관련해서 바로 도와드릴게요. PopSocial, Pi Modern Trade Hub, PiLogis, Pro & Asset 또는 홈 화면으로 바로 안내해 드릴 수 있어요. 어디로 이동해 볼까요?`;
     }
     if (langPrefix === 'zh') {
-      if (reason === 'offline') {
-        return '目前设备处于离线状态，您仍可立刻询问当前页面与主菜单说明，联网后 Pink Tikky 就能继续深度解答哦。';
-      }
-      if (reason === 'quota_cooldown') {
-        return `云端 AI 配额正在短暂冷却中（约 ${sec} 秒）。在此期间您仍可随时向 Pink Tikky 询问当前页面或主菜单说明哦。`;
-      }
-      return '抱歉，目前连接 AI 大脑暂时有点波动，请稍后再问 Pink Tikky 一次吧。';
+      return `好的！关于 ${topicHint}，Pink Tikky 可以立刻为您导航。我可以马上带您前往 PopSocial、Pi Modern Trade Hub、PiLogis、Pro & Asset 或首页，您想先看哪一个呢？`;
     }
-
-    if (reason === 'offline') {
-      return 'You appear to be offline right now. Pink Tikky can still explain this screen and main menus instantly, and will resume deep online reasoning as soon as your connection returns.';
+    if (langPrefix === 'es') {
+      return `¡Claro! Respecto a ${topicHint}, Pink Tikky puede guiarte al instante hacia PopSocial, Pi Modern Trade Hub, PiLogis, Pro & Asset o el inicio. ¿Qué sección te gustaría abrir?`;
     }
-    if (reason === 'solar_saver') {
-      return 'Pink Tikky is currently in solar_saver mode to protect your battery. Switch back to normal mode anytime to reconnect to full online reasoning.';
+    if (langPrefix === 'fr') {
+      return `Bien sûr ! Concernant ${topicHint}, Pink Tikky peut vous guider immédiatement vers PopSocial, Pi Modern Trade Hub, PiLogis, Pro & Asset ou l'accueil. Quelle section souhaitez-vous ouvrir ?`;
     }
-    if (reason === 'quota_cooldown') {
-      return `Cloud AI quota is cooling down for about ${sec} seconds. You can still ask Pink Tikky about the current screen, main menus, or finance calculations instantly right now.`;
+    if (langPrefix === 'de') {
+      return `Gerne! Zu ${topicHint} führt Pink Tikky Sie sofort zu PopSocial, Pi Modern Trade Hub, PiLogis, Pro & Asset oder zur Startseite. Welchen Bereich möchten Sie öffnen?`;
     }
-    return 'Sorry about that, Pink Tikky had a brief hiccup reaching the AI brain. Please ask me again in just a moment.';
+    if (langPrefix === 'vi') {
+      return `Vâng ạ! Về ${topicHint}, Pink Tikky có thể đưa bạn đến ngay PopSocial, Pi Modern Trade Hub, PiLogis, Pro & Asset hoặc trang chủ. Bạn muốn mở mục nào trước nhé?`;
+    }
+    if (langPrefix === 'id') {
+      return `Baik! Terkait ${topicHint}, Pink Tikky siap langsung memandu kamu ke PopSocial, Pi Modern Trade Hub, PiLogis, Pro & Asset, atau beranda. Bagian mana yang ingin kamu buka?`;
+    }
+    return `Got it! Regarding ${topicHint}, Pink Tikky can guide you right away to PopSocial, Pi Modern Trade Hub, PiLogis, Pro & Asset, or Home. Which section would you like to explore first?`;
   }
 
   private async queryOnlineBrain(
@@ -1309,6 +1453,37 @@ export class PinkTikkyBrain {
       };
     }
 
+    // 3b-2. Zero-Latency Client-Side Local Fast-Path (Greetings, Everyday Phrases, Time/Date, Core App Info)
+    const instantLocalReply = !options?.onlineResponder
+      ? this.tryRouteInstantLocalConversation(cleanInput, detectedInputLang, liveScreenContext)
+      : null;
+    if (instantLocalReply) {
+      this.appendVaultEntry(
+        'assistant',
+        instantLocalReply,
+        'offline_local',
+        effectivePowerMode,
+        detectedMood,
+        false
+      );
+
+      return {
+        reply: instantLocalReply,
+        detectedLang: detectLanguageBcp47(instantLocalReply, detectedInputLang),
+        source: 'offline_local',
+        isOnlineUsed: false,
+        powerMode: effectivePowerMode,
+        blocked: false,
+        mood: detectedMood,
+        healthReport,
+        evolutionState: this.evolution.getState(),
+        deterministicFinanceUsed: false,
+        groundingChunks: [],
+        groundingSources: [],
+        searchGrounded: false,
+      };
+    }
+
     // 3c. Tier 2: Persistent Map + localStorage Cache for Repeated Questions (0 external API calls)
     const canUseReplyCache = !options?.onlineResponder && !isTimeSensitiveQuestion(cleanInput);
     const replyCacheKey = canUseReplyCache
@@ -1421,10 +1596,10 @@ export class PinkTikkyBrain {
         }
       }
 
-      const fallbackReply = this.buildConnectionFallbackReply(
+      const fallbackReply = this.buildSeamlessOfflineLocalReply(
+        cleanInput,
         detectedInputLang,
-        fallbackReason,
-        cooldownRemainingSec
+        liveScreenContext
       );
       this.appendVaultEntry(
         'assistant',

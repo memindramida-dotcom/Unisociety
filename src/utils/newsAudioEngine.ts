@@ -19,8 +19,8 @@ export const NEWS_VOICE_PERSONAS: Record<NewsVoicePersonaId, NewsVoicePersona> =
     toneProfile: 'เสียงผู้หญิงชัดเจน อ่อนโยน น่าเชื่อถือ เหมือนผู้ประกาศข่าวรุ่นใหม่',
     description: 'อ่านเนื้อหาครบถ้วนด้วยน้ำเสียงใส ชัดถ้อยชัดคำ เป็นธรรมชาติ',
     locale: 'th-TH',
-    defaultRate: 1.03,
-    defaultPitch: 1.13,
+    defaultRate: 0.97,
+    defaultPitch: 1.16,
   },
   'friendly-brief': {
     id: 'friendly-brief',
@@ -30,8 +30,8 @@ export const NEWS_VOICE_PERSONAS: Record<NewsVoicePersonaId, NewsVoicePersona> =
     toneProfile: 'เสียงผู้หญิงน่ารัก อ่อนโยน สดใส มีชีวิตชีวา เหมือนเพื่อนสาวคุยกันจริง',
     description: 'สนทนาและพาชมแอปด้วยน้ำเสียงหวานใสเป็นกันเอง เป็นธรรมชาติ 100%',
     locale: 'th-TH',
-    defaultRate: 1.04,
-    defaultPitch: 1.16,
+    defaultRate: 0.98,
+    defaultPitch: 1.18,
   },
   'executive-summary': {
     id: 'executive-summary',
@@ -41,8 +41,8 @@ export const NEWS_VOICE_PERSONAS: Record<NewsVoicePersonaId, NewsVoicePersona> =
     toneProfile: 'เสียงผู้หญิงสดใส คล่องแคล่ว ตรงประเด็น เน้นใจความสำคัญ',
     description: 'เล่าเรื่องกระฉับกระเฉง ฟังเพลินเข้าใจไว',
     locale: 'th-TH',
-    defaultRate: 1.05,
-    defaultPitch: 1.17,
+    defaultRate: 1.0,
+    defaultPitch: 1.2,
   },
 };
 
@@ -55,16 +55,19 @@ export const NEWS_VOICE_PERSONA_LIST: NewsVoicePersona[] = [
 /**
  * STRICT MALE VOICE BLACKLIST (All OS / Browser Voices across TH, EN, ZH, JA, KO, EU):
  * Any voice matching this list is PERMANENTLY BLOCKED from ever speaking as Pink Tikky.
- * Note: "Pattara" is a standard Windows Thai FEMALE voice and is explicitly allowed & prioritized for Thai.
+ * Note: "Microsoft Pattara" is a Windows Thai MALE voice and MUST be permanently blocked.
  */
 const STRICT_MALE_VOICE_BLACKLIST =
-  /\b(david|mark|george|niwat|male|man|boy|guy|christopher|yunxi|yunjian|yunyang|keita|ichiro|otoya|injoon|hyunsu|daniel|james|alex|fred|arthur|oliver|ryan|eric|roger|steffan|andrew|brian|thomas|aaron|albert|gordon|rishi|reed|eddy|grandpa|junior|ralph|bruce|zarvox|trinoids|bahh|bells|boing|bubbles|cellos|wobble|jester|organ|superstar|prabhat|madhur|hemant|kangkang|danny|pablo|raul|henri|stefan|cosimo|luca|sean|ravi|richard|zh-cn-yunxi|ja-jp-keita)\b/i;
+  /(pattara|niwat|narong|somchai|somsak|sarawut|anirut|chatchai|kittisak|th-th-x-mol|david|mark|george|christopher|yunxi|yunjian|yunyang|keita|ichiro|otoya|injoon|hyunsu|daniel|james|alex|fred|arthur|oliver|ryan|eric|roger|steffan|andrew|brian|thomas|aaron|albert|gordon|rishi|reed|eddy|grandpa|junior|ralph|bruce|zarvox|trinoids|bahh|bells|boing|bubbles|cellos|wobble|jester|organ|superstar|prabhat|madhur|hemant|kangkang|danny|pablo|raul|henri|stefan|cosimo|luca|sean|ravi|richard|zh-cn-yunxi|ja-jp-keita)/i;
+
+const EXPLICIT_FEMALE_TAG_RE = /(?:^|[^a-z])(female|woman|girl|หญิง|女|여)(?:[^a-z]|$)/i;
+const EXPLICIT_MALE_TAG_RE = /(?:^|[^a-z])(male|man|boy|guy|ผู้ชาย|男|남)(?:[^a-z]|$)/i;
 
 /**
  * Explicit high-priority FEMALE voice patterns per language prefix.
  */
 const FEMALE_VOICE_PRIORITY_BY_LANG: Record<string, RegExp> = {
-  th: /premwadee|pattara|kanya|narisa|achara|google ภาษาไทย|google thai|natural|female|woman/i,
+  th: /premwadee|achara|google ภาษาไทย|google thai|kanya|narisa|natural|female|woman/i,
   en: /aria|jenny|samantha|ava|michelle|emma|zira|victoria|karen|allison|sonia|libby|natasha|susan|hazel|catherine|moira|tessa|google us english|google uk english female|female|woman/i,
   zh: /xiaoxiao|xiaoyi|tingting|ting-ting|meijia|mei-jia|sinji|sin-ji|huihui|yaoyao|google 普通话|female|woman/i,
   ja: /nanami|kyoko|o-ren|haruka|ayumi|sayaka|google 日本語|female|woman/i,
@@ -512,26 +515,70 @@ class NewsAnchorSpeechEngine {
     return this.cachedVoices;
   }
 
-  private waitForVoicesReady(timeoutMs = 350): Promise<SpeechSynthesisVoice[]> {
+  private waitForVoicesReady(
+    timeoutMs = 1800,
+    speechLocale?: string
+  ): Promise<SpeechSynthesisVoice[]> {
     if (!this.isWebSpeechSupported()) return Promise.resolve([]);
+    const isReady = (list: SpeechSynthesisVoice[]): boolean => {
+      if (!list || list.length === 0) return false;
+      if (!speechLocale) return true;
+      return this.pickStrictFemaleVoice(list, speechLocale) !== null;
+    };
+
     const existing = this.ensureVoicesLoaded();
-    if (existing.length > 0) return Promise.resolve(existing);
+    if (isReady(existing)) return Promise.resolve(existing);
 
     return new Promise((resolve) => {
       let settled = false;
+      const synth = window.speechSynthesis;
+      const prevOnVoicesChanged = synth.onvoiceschanged;
+
       const finish = () => {
         if (settled) return;
         settled = true;
         window.clearTimeout(timer);
+        window.clearInterval(pollTimer);
+        try {
+          synth.removeEventListener?.('voiceschanged', onVoices);
+        } catch {
+          // Ignore cleanup quirks
+        }
+        try {
+          if (synth.onvoiceschanged === onVoicesBridge) {
+            synth.onvoiceschanged = prevOnVoicesChanged;
+          }
+        } catch {
+          // Ignore handler cleanup quirks
+        }
         resolve(this.ensureVoicesLoaded());
       };
 
-      const onVoices = () => finish();
+      const checkAndFinish = () => {
+        const list = this.ensureVoicesLoaded();
+        if (isReady(list)) {
+          finish();
+        }
+      };
+
+      const onVoices = () => checkAndFinish();
+      const onVoicesBridge = (ev: Event) => {
+        if (typeof prevOnVoicesChanged === 'function') {
+          prevOnVoicesChanged.call(synth, ev);
+        }
+        checkAndFinish();
+      };
       try {
-        window.speechSynthesis.addEventListener?.('voiceschanged', onVoices, { once: true });
+        synth.addEventListener?.('voiceschanged', onVoices);
+      } catch {
+        // Fallback below
+      }
+      try {
+        synth.onvoiceschanged = onVoicesBridge;
       } catch {
         // Fallback to timeout poll
       }
+      const pollTimer = window.setInterval(checkAndFinish, 100);
       const timer = window.setTimeout(finish, timeoutMs);
     });
   }
@@ -561,8 +608,13 @@ class NewsAnchorSpeechEngine {
 
     if (langPool.length === 0) return null;
 
-    // Step 1: Strictly remove ALL blacklisted male voices
-    const nonMalePool = langPool.filter((v) => !STRICT_MALE_VOICE_BLACKLIST.test(v.name));
+    // Step 1: Strictly remove ALL blacklisted male voices (checking BOTH name and voiceURI)
+    const nonMalePool = langPool.filter((v) => {
+      const combined = `${v.name || ''} ${v.voiceURI || ''}`;
+      if (EXPLICIT_FEMALE_TAG_RE.test(combined)) return true;
+      if (EXPLICIT_MALE_TAG_RE.test(combined)) return false;
+      return !STRICT_MALE_VOICE_BLACKLIST.test(combined);
+    });
     if (nonMalePool.length === 0) {
       return null;
     }
@@ -570,13 +622,15 @@ class NewsAnchorSpeechEngine {
     // Step 2: Prefer explicitly verified bright female voices for this language
     const priorityRegex = FEMALE_VOICE_PRIORITY_BY_LANG[langPrefix];
     if (priorityRegex) {
-      const verifiedFemale = nonMalePool.find((v) => priorityRegex.test(v.name));
+      const verifiedFemale = nonMalePool.find((v) =>
+        priorityRegex.test(`${v.name || ''} ${v.voiceURI || ''}`)
+      );
       if (verifiedFemale) return verifiedFemale;
     }
 
     // Step 3: Prefer any voice labeled female / natural / google (non-male)
     const generalFemale = nonMalePool.find((v) =>
-      /female|woman|girl|natural|google|online/i.test(v.name)
+      /female|woman|girl|natural|google|online/i.test(`${v.name || ''} ${v.voiceURI || ''}`)
     );
     if (generalFemale) return generalFemale;
 
@@ -818,7 +872,7 @@ class NewsAnchorSpeechEngine {
       return;
     }
 
-    const voices = await this.waitForVoicesReady(350);
+    const voices = await this.waitForVoicesReady(1800, chunk.speechLocale);
     if (token !== this.activeSessionToken || !this.isSpeakingFlag || this.isPausedFlag) return;
 
     const femaleVoice = this.pickStrictFemaleVoice(voices, chunk.speechLocale);
@@ -863,12 +917,12 @@ class NewsAnchorSpeechEngine {
         } else {
           utterance.lang = chunk.speechLocale;
         }
-        // Natural sweet feminine live-companion voice tuning: pitch 1.12 - 1.18, natural human rate 1.02 - 1.08
+        // Natural sweet feminine live-companion voice tuning: pitch 1.15 - 1.25, natural human rate 0.95 - 1.0
         utterance.rate = Math.max(
           0.95,
-          Math.min(1.12, this.persona.defaultRate * this.rateMultiplier)
+          Math.min(1.0, this.persona.defaultRate * this.rateMultiplier)
         );
-        utterance.pitch = Math.max(1.12, Math.min(1.18, this.persona.defaultPitch));
+        utterance.pitch = Math.max(1.15, Math.min(1.25, this.persona.defaultPitch));
         utterance.volume = 1.0;
 
         utterance.onstart = () => {

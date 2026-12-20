@@ -3,8 +3,8 @@
 // Copyright © 2026 Ms. Ramida Moonchai. All Rights Reserved.
 // ============================================================================
 
-const SHELL_CACHE = 'unisociety-shell-v1';
-const RUNTIME_CACHE = 'unisociety-runtime-v1';
+const SHELL_CACHE = 'unisociety-shell-v2';
+const RUNTIME_CACHE = 'unisociety-runtime-v2';
 const ZERO_PII_SHARD_CACHE = 'unisociety-zero-pii-shards-v1';
 
 const APP_SHELL_ASSETS = [
@@ -125,8 +125,30 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static assets & fonts: Stale-While-Revalidate for instant offline boot + fresh updates
+  // Static assets & fonts:
+  // - JS/CSS/HTML: Network-First so app updates always appear immediately (offline fallback to cache)
+  // - Images/Fonts: Stale-While-Revalidate for fast loading
   if (isCacheableStaticAsset(url)) {
+    const isCodeAsset = /\.(?:js|mjs|css|json)$/i.test(url.pathname);
+    if (isCodeAsset) {
+      event.respondWith(
+        caches.open(RUNTIME_CACHE).then(async (cache) => {
+          try {
+            const networkResp = await fetch(request);
+            if (networkResp && networkResp.ok) {
+              cache.put(request, networkResp.clone()).catch(() => {});
+            }
+            return networkResp;
+          } catch {
+            const cached = await cache.match(request);
+            if (cached) return cached;
+            return new Response('', { status: 504, statusText: 'Offline Asset Unavailable' });
+          }
+        })
+      );
+      return;
+    }
+
     event.respondWith(
       caches.open(RUNTIME_CACHE).then(async (cache) => {
         const cached = await cache.match(request);

@@ -869,9 +869,13 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return () => window.clearTimeout(timer);
   }, []);
 
-  // Real-time Shared Community Feed, Stories, PopClips & Public Profiles (Firestore onSnapshot)
+  // Real-time Shared Community Feed, Stories, PopClips & Public Profiles
+  // Local-First for Guests: NEVER fires heavy cloud queries automatically when browsing as Guest.
+  // Activates automatically once the user explicitly signs in (Google or Pi Network).
+  const hasVerifiedPiAccount = Boolean(verifiedAccount?.verified && verifiedAccount?.accountId);
   useEffect(() => {
     if (isFirestoreQuotaPaused()) return;
+    if (!activeUid && !hasVerifiedPiAccount) return;
 
     const unsubProfiles = subscribePublicProfiles((records) => {
       setPublicProfiles(records);
@@ -1060,7 +1064,7 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
       unsubGlobalStories();
       unsubGlobalClips();
     };
-  }, [activeUid]);
+  }, [activeUid, hasVerifiedPiAccount]);
 
   // Continuously sync real community & profile state into Pink Tikky's Live System Context
   useEffect(() => {

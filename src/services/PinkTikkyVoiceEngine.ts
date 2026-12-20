@@ -22,8 +22,8 @@ import {
   PINK_TIKKY_MIC_CLAIMED_EVENT,
   PINK_TIKKY_MIC_RELEASED_EVENT,
   cancelActiveSpeechSynthesis,
-  clampSpeechPitch,
-  clampSpeechRate,
+  clampFemaleSpeechPitch,
+  clampFemaleSpeechRate,
   getNextProactiveKeepAlivePrompt,
   getStopConversationFarewell,
   hasVerifiedFemaleVoiceLoaded,
@@ -249,101 +249,10 @@ export async function requestMobileMicPermission(lang?: string): Promise<MicPerm
     };
   }
 
-  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
-    return { granted: true };
-  }
-
-  let stream: MediaStream | null = null;
-  try {
-    try {
-      // Connect via phone voice-communication audio pipeline (echo cancellation + noise suppression)
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1,
-        },
-      });
-    } catch (constraintErr: unknown) {
-      const cName =
-        constraintErr && typeof constraintErr === 'object' && 'name' in constraintErr
-          ? String((constraintErr as { name?: unknown }).name || '')
-          : '';
-      // Retry with plain { audio: true } if the device rejects specific constraints
-      if (cName === 'OverconstrainedError' || cName === 'TypeError') {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      } else {
-        throw constraintErr;
-      }
-    }
-
-    // Release probe tracks and give mobile OS Audio HAL (Android AudioRecord / iOS AVAudioSession)
-    // 320ms to cleanly hand the phone microphone back to native SpeechRecognition
-    stream.getTracks().forEach((track) => {
-      try {
-        track.stop();
-      } catch {
-        // Ignore already-stopped track
-      }
-    });
-    await delayMs(isMobileVoiceDevice() ? 320 : 120);
-    return { granted: true };
-  } catch (err: unknown) {
-    const errName =
-      err && typeof err === 'object' && 'name' in err
-        ? String((err as { name?: unknown }).name || '')
-        : '';
-
-    if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
-      return {
-        granted: false,
-        errorCode: 'no-mic',
-        errorMessage: isThai
-          ? 'ไม่พบไมโครโฟนบนอุปกรณ์นี้ กรุณาตรวจสอบการเชื่อมต่อไมค์ค่ะ'
-          : 'No microphone was detected on this device.',
-      };
-    }
-
-    if (errName === 'NotReadableError' || errName === 'TrackStartError' || errName === 'AbortError') {
-      return {
-        granted: false,
-        errorCode: 'mic-busy',
-        errorMessage: isThai
-          ? 'ไมโครโฟนโทรศัพท์กำลังถูกใช้งานโดยแอปอื่น กรุณาปิดแอปที่ใช้ไมค์แล้วลองใหม่ค่ะ'
-          : 'Your phone microphone is currently in use by another app.',
-      };
-    }
-
-    if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
-      const permState = await queryBrowserMicPermissionState();
-      if (permState === 'granted') {
-        return {
-          granted: false,
-          errorCode: 'service-blocked',
-          errorMessage: isThai
-            ? 'สิทธิ์ไมค์เปิดอยู่แล้ว แต่หน้าต่างเบราว์เซอร์นี้จำกัดการเชื่อมต่อไมค์ ลองเปิดแอปใน Chrome หรือ Safari โดยตรงค่ะ'
-            : 'Microphone permission is granted, but this browser view restricts mic access. Try opening directly in Chrome or Safari.',
-        };
-      }
-      return {
-        granted: false,
-        errorCode: 'not-allowed',
-        errorMessage: isThai
-          ? 'กรุณาอนุญาตไมโครโฟนที่ไอคอนรูปกุญแจด้านบนเบราว์เซอร์ แล้วแตะไมค์อีกครั้งค่ะ'
-          : 'Please allow microphone access in your browser site settings, then tap the mic again.',
-      };
-    }
-
-    return {
-      granted: false,
-      errorCode: 'unknown-mic-error',
-      errorMessage: isThai
-        ? 'ไม่สามารถเชื่อมต่อไมโครโฟนได้ชั่วคราว กรุณาแตะปุ่มไมค์ใหม่อีกครั้งค่ะ'
-        : 'Could not connect to the microphone right now. Please tap the mic again.',
-    };
-  }
+  // Let native Web SpeechRecognition manage microphone access directly without camera/media prompts
+  return { granted: true };
 }
+
 
 /**
  * Self-Echo Guard for Instant Barge-in:
@@ -1475,9 +1384,9 @@ export class PinkTikkyVoiceEngine {
       }
 
       const effectiveLang = langOverride ? normalizeVoiceLang(langOverride) : latestSettings.lang;
-      const chosenVoice = selectBestVoice(voices, effectiveLang, latestSettings.voiceGender);
+      const chosenVoice = selectBestVoice(voices, effectiveLang, 'female');
 
-      // Flush stale speech queue & resume mobile AudioContext/speechSynthesis before speaking
+      // Cancel only if switching away from an active/pending utterance
       cancelActiveSpeechSynthesis();
       if (synth.paused) {
         synth.resume();
@@ -1488,8 +1397,8 @@ export class PinkTikkyVoiceEngine {
       if (chosenVoice) {
         utterance.voice = chosenVoice;
       }
-      utterance.rate = clampSpeechRate(latestSettings.rate);
-      utterance.pitch = clampSpeechPitch(latestSettings.pitch);
+      utterance.rate = clampFemaleSpeechRate(latestSettings.rate);
+      utterance.pitch = clampFemaleSpeechPitch(latestSettings.pitch);
 
       const dispatchLipPulse = (phase: 'start' | 'boundary' | 'end', intensity: number) => {
         if (typeof window === 'undefined') return;
@@ -1571,12 +1480,12 @@ export class PinkTikkyVoiceEngine {
     const canSpeakSyncWithFemaleVoice =
       syncVoices &&
       syncVoices.length > 0 &&
-      (settings.voiceGender === 'male' || hasVerifiedFemaleVoiceLoaded(syncVoices, targetLang));
+      hasVerifiedFemaleVoiceLoaded(syncVoices, targetLang);
 
     if (canSpeakSyncWithFemaleVoice) {
       dispatchUtterance(syncVoices);
     } else {
-      void waitForVoices(450).then(dispatchUtterance);
+      void waitForVoices(1800, targetLang).then(dispatchUtterance);
     }
     return true;
   }

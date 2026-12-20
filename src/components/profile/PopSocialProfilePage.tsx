@@ -100,10 +100,13 @@ import {
   type PiUserSession,
 } from '../../utils/piIntegration';
 import { useAiFeaturesEnabled } from '../../utils/aiPreferenceStore';
+import { openLoginModal } from '../EntryChoiceModal';
 import {
-  HUMAN_VERIFIED_EVENT,
-  isHumanVerified,
-} from '../FaceLivenessModal';
+  createSupabasePost,
+  isSupabaseConfigured,
+  requestSupabaseFriendship,
+  upsertSupabaseProfile,
+} from '../../lib/supabaseClient';
 import { savePermanentVerifiedAccount } from '../../utils/mobileVerifyClient';
 
 interface PopSocialProfilePageProps {
@@ -113,7 +116,6 @@ interface PopSocialProfilePageProps {
   onBackToHome: () => void;
   profileTarget?: ProfileTargetDescriptor | null;
   onSelectProfileTarget?: (target: ProfileTargetDescriptor | null) => void;
-  onOpenFaceLiveness?: () => void;
   onOpenLegal?: () => void;
 }
 
@@ -150,7 +152,6 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
   onBackToHome: _onBackToHome,
   profileTarget = null,
   onSelectProfileTarget,
-  onOpenFaceLiveness,
   onOpenLegal,
 }) => {
   const { announce } = useAccessibility();
@@ -277,13 +278,10 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
   // Pi Network SDK identity state (@username & verified status)
   const [piSession, setPiSession] = useState<PiUserSession | null>(() => getStoredPiSession());
   const [piLoggingIn, setPiLoggingIn] = useState(false);
-  const [humanVerified, setHumanVerified] = useState<boolean>(() => isHumanVerified());
 
-  useEffect(() => {
-    const syncHumanStatus = () => setHumanVerified(isHumanVerified());
-    window.addEventListener(HUMAN_VERIFIED_EVENT, syncHumanStatus);
-    return () => window.removeEventListener(HUMAN_VERIFIED_EVENT, syncHumanStatus);
-  }, []);
+  const isSignedInAccount = Boolean(
+    isCloudSynced || (piSession?.verified && !piSession.isFallback)
+  );
 
   useEffect(() => {
     initPiSDK(true);
@@ -527,12 +525,19 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
   };
 
   const handleToggleFriendStatus = (personName: string) => {
+    if (!isSignedInAccount) {
+      openLoginModal(`กรุณาเข้าสู่ระบบด้วย Pi Network หรือบัญชี Google เพื่อเพิ่มเพื่อนกับ ${personName}`);
+      return;
+    }
     setFriendStatuses((prev) => {
       const current = prev[personName] ?? 'none';
       const next: FriendRelationStatus =
         current === 'friend' ? 'none' : current === 'requested' ? 'friend' : 'requested';
       const updated = { ...prev, [personName]: next };
       saveFriendStatuses(currentUserId, updated);
+      if (next === 'requested' && isSupabaseConfigured()) {
+        void requestSupabaseFriendship(currentUserId, personName);
+      }
       showNotice(
         next === 'requested'
           ? `ส่งคำขอเป็นเพื่อนถึง ${personName} แล้ว`
@@ -736,6 +741,10 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
 
   // --- Publish New Post directly on Profile (Separate Profile Data Routing — stays on Profile until explicitly shared to Main Feed) ---
   const handlePublishFromProfile = (newPost: FeedPost) => {
+    if (!isSignedInAccount) {
+      openLoginModal('กรุณาเข้าสู่ระบบด้วย Pi Network หรือบัญชี Google ก่อนโพสต์ข้อความนะคะ');
+      return;
+    }
     const profileScopedPost: FeedPost = {
       ...newPost,
       origin: 'profile',
@@ -743,6 +752,23 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     };
     setNowMs(profileScopedPost.createdAt ?? Date.now());
     const syncPromise = upsertPost(profileScopedPost, true);
+    if (isSupabaseConfigured()) {
+      void upsertSupabaseProfile({
+        id: currentUserId,
+        display_name: effectiveUser.displayName,
+        role_title: effectiveUser.roleTitle,
+        avatar_url: effectiveUser.avatarUrl,
+        auth_provider: piSession?.verified && !piSession.isFallback ? 'pi_network' : 'google',
+      });
+      void createSupabasePost({
+        id: profileScopedPost.id,
+        author_id: currentUserId,
+        author_name: effectiveUser.displayName,
+        author_avatar_url: effectiveUser.avatarUrl,
+        content: profileScopedPost.content || '',
+        privacy: profileScopedPost.privacy || 'public',
+      });
+    }
     const baseMsg = 'เผยแพร่โพสต์บนหน้าโปรไฟล์ของคุณแล้ว (กดปุ่ม “แชร์” หากต้องการส่งขึ้นหน้าฟีดหลัก)';
     if (isCloudSynced) {
       showNotice(`${baseMsg}`);
@@ -1792,14 +1818,15 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
                         </button>
                       )}
 
-                      {humanVerified && (
-                        <span
-                          title="ผ่านการยืนยันความเป็นมนุษย์แบบ Zero-PII เฉพาะในเครื่องแล้ว"
-                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-gradient-to-r from-[#FFF7DF] via-[#FBF0CC] to-[#FFF7DF] text-[#1B4332] border border-[#D4AF37] shadow-2xs"
+                      {!isSignedInAccount && (
+                        <button
+                          type="button"
+                          onClick={() => openLoginModal()}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold bg-white hover:bg-[#FFF9FA] text-[#1B4332] border border-[#D4AF37] shadow-2xs transition-colors cursor-pointer"
                         >
                           <ShieldCheck className="w-3.5 h-3.5 text-[#C49B33] shrink-0" />
-                          <span>✓ มนุษย์ตัวจริง (Human-First Verified)</span>
-                        </span>
+                          <span>เข้าสู่ระบบ (Pi / Google Cloud Sync)</span>
+                        </button>
                       )}
                     </div>
                   )}
@@ -2177,8 +2204,18 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
                     </div>
                     <p className="text-[11px] text-[#4C6B5D] leading-relaxed">
                       Zero-PII &amp; ข้อมูลเป็นของคุณ 100% ·{' '}
-                      {humanVerified ? 'ยืนยันความเป็นมนุษย์เรียบร้อยแล้ว' : 'ยังไม่ได้ยืนยันความเป็นมนุษย์'}
+                      {isSignedInAccount ? 'เชื่อมต่อบัญชีเรียบร้อยแล้ว' : 'กำลังใช้งานแบบ Guest Mode'}
                     </p>
+                    {!isSignedInAccount && (
+                      <button
+                        type="button"
+                        onClick={() => openLoginModal()}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#1B4332] hover:bg-[#133325] text-[#F7E3A3] border border-[#D4AF37] text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <BadgeCheck className="w-4 h-4 text-[#D4AF37] shrink-0" />
+                        <span>เข้าสู่ระบบด้วย Pi Network / Google Cloud Sync</span>
+                      </button>
+                    )}
                     <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-[#FDF2F4] border border-[#EED0D6]">
                       <div className="min-w-0">
                         <p className="text-[11.5px] font-bold text-[#1B4332] inline-flex items-center gap-1">
@@ -2218,25 +2255,6 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
                         />
                       </button>
                     </div>
-                    {humanVerified ||
-                    verifiedAccount?.verified ||
-                    (piSession?.verified && !piSession.isFallback) ? (
-                      <div className="w-full px-3 py-2 rounded-xl bg-[#E9F5EE] border border-[#D4AF37]/80 text-[11.5px] font-extrabold text-[#1B4332] flex items-center gap-1.5">
-                        <BadgeCheck className="w-4 h-4 text-[#1B4332] shrink-0" />
-                        <span>ยืนยันตัวตนถาวรแล้ว (ไม่ต้องสแกนใบหน้าซ้ำ)</span>
-                      </div>
-                    ) : (
-                      onOpenFaceLiveness && (
-                        <button
-                          type="button"
-                          onClick={onOpenFaceLiveness}
-                          className="w-full min-h-[38px] px-3 rounded-xl bg-[#1B4332] hover:bg-[#133325] text-[#F7E3A3] border border-[#D4AF37]/80 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                        >
-                          <Camera className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
-                          <span>สแกนใบหน้ายืนยันตัวตน (ทำครั้งเดียวจบ)</span>
-                        </button>
-                      )
-                    )}
                   </div>
                 )}
               </section>

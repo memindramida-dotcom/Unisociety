@@ -1,6 +1,6 @@
 {
   "name": "PopSocial Hub — UniSociety",
   "description": "PopSocial Hub inside the UniSociety Human-First Super-Ecosystem: responsive multi-device social, creator studio, chat, and accessibility-first entry hub.",
-  "requestFramePermissions": ["microphone", "camera"],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

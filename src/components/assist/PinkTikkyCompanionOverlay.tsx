@@ -407,7 +407,10 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
       voice.setHandsFreeMode(true);
       voice.manualMuted = false;
       voice.activeConversation = true;
-      voice.speak(STAGE1_LEGAL_GATEKEEPING_SPEECH, appLang === 'en' ? 'en-US' : 'th-TH');
+      voice.speak(
+        STAGE1_LEGAL_GATEKEEPING_SPEECH,
+        pinkTikkyVoiceSettings.getSettings().lang
+      );
     };
 
     const handleExternalGpsEvent = (event: Event) => {

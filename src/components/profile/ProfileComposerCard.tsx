@@ -489,7 +489,6 @@ export const ProfileComposerCard: React.FC<ProfileComposerCardProps> = ({
         ref={cameraCaptureInputRef}
         type="file"
         accept="image/*"
-        capture="environment"
         onChange={(e) => void handleFileInputChange(e, 'photo')}
         className="sr-only"
         aria-hidden="true"

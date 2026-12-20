@@ -52,7 +52,7 @@ import {
   type CreatorTrustTier,
   type LivenessChallengeStep,
 } from '../utils/faceMeshLivenessEngine';
-import { isHumanVerified } from './FaceLivenessModal';
+const isHumanVerified = (): boolean => false;
 import { subscribePiSession } from '../utils/piIntegration';
 import type { FaceLandmarker } from '@mediapipe/tasks-vision';
 
@@ -578,46 +578,9 @@ export default function PopStudioUltraEngine({
   }, []);
 
   const openRealWebcamStream = useCallback(async (): Promise<MediaStream | null> => {
-    setWebcamError(null);
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setWebcamError('อุปกรณ์ไม่รองรับกล้องเว็บ — ใช้สตูดิโอจำลอง WebGL 60fps');
-      return null;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 720 }, height: { ideal: 960 } },
-        audio: false,
-      });
-
-      const camCheck = await inspectStreamForVirtualCamera(stream);
-      if (!camCheck.allowed) {
-        stream.getTracks().forEach((t) => t.stop());
-        setWebcamError(camCheck.reason || 'ตรวจพบกล้องเสมือน/OBS — ไม่อนุญาตให้ใช้');
-        return null;
-      }
-
-      deviceMetaRef.current = {
-        deviceId: camCheck.deviceId,
-        deviceLabel: camCheck.deviceLabel,
-      };
-      mediaStreamRef.current = stream;
-      if (webcamVideoRef.current) {
-        webcamVideoRef.current.srcObject = stream;
-        await webcamVideoRef.current.play().catch(() => {});
-      }
-      setUseWebcam(true);
-      void getFaceLandmarkerSingleton()
-        .then((lm) => {
-          landmarkerRef.current = lm;
-        })
-        .catch(() => {});
-      return stream;
-    } catch {
-      setWebcamError('ไม่ได้รับสิทธิ์เปิดกล้อง — แสดงสตูดิโอ WebGL 60fps');
-      stopWebcamStream();
-      return null;
-    }
+    stopWebcamStream();
+    setWebcamError('ปิดการขอสิทธิ์เปิดกล้องเพื่อความเป็นส่วนตัว — ใช้งานสตูดิโอ WebGL 60fps ได้ทันที');
+    return null;
   }, [stopWebcamStream]);
 
   const handleToggleWebcam = useCallback(async () => {

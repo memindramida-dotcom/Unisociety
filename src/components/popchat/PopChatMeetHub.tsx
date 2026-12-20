@@ -536,27 +536,9 @@ export const PopChatMeetHub: React.FC<PopChatMeetHubProps> = ({
 
     let cancelled = false;
     const startMedia = async () => {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
-      try {
-        const constraints = getAdaptiveRealTimeConstraints(isMeetingView ? 'meeting' : 'call');
-        const stream = await navigator.mediaDevices.getUserMedia(constraints);
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        stream.getAudioTracks().forEach((t) => {
-          t.enabled = isMeetingView ? meetMicOn : !voiceMuted;
-        });
-        stream.getVideoTracks().forEach((t) => {
-          t.enabled = isMeetingView ? meetCamOn : false;
-        });
-        localMeetStreamRef.current = stream;
-        setLocalMeetStream(stream);
-        realtimeClientRef.current?.setLocalStream(stream);
-        void realtimeClientRef.current?.connectToAllPeers();
-      } catch {
-        // Gracefully stay in audio-less / avatar meeting mode if user denies camera/mic permission
-      }
+      // Camera & getUserMedia disabled for Zero-PII privacy — connect directly in peer room mode
+      if (cancelled) return;
+      void realtimeClientRef.current?.connectToAllPeers();
     };
     void startMedia();
 

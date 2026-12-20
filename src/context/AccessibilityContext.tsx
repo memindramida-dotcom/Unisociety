@@ -8,8 +8,8 @@ import {
   registerAppAudioPauseHandler,
 } from '../utils/singleAudioManager';
 import {
-  clampSpeechPitch,
-  clampSpeechRate,
+  clampFemaleSpeechPitch,
+  clampFemaleSpeechRate,
   normalizeBrandNameForSpeech,
   normalizeVoiceLang,
   pinkTikkyVoiceSettings,
@@ -273,24 +273,29 @@ export const AccessibilityProvider: React.FC<{ children: React.ReactNode }> = ({
               }
             }
             notifyAppMediaAudioClaimed();
-            window.speechSynthesis.cancel();
+            if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+              window.speechSynthesis.cancel();
+            }
 
-            const voices = await waitForVoices(1200);
+            const targetLocale = normalizeVoiceLang(
+              langMeta.speechLocale ||
+                (typeof navigator !== 'undefined' ? navigator.language : 'th-TH')
+            );
+            const voices = await waitForVoices(950, targetLocale);
             if (generation !== speakGenerationRef.current) return;
 
             const latestSettings = pinkTikkyVoiceSettings.getSettings();
             if (latestSettings.isMuted && !options?.force) return;
 
             const utterance = new SpeechSynthesisUtterance(cleaned);
-            const targetLocale = normalizeVoiceLang(langMeta.speechLocale);
-            const matchedVoice = selectBestVoice(voices, targetLocale, latestSettings.voiceGender);
+            const matchedVoice = selectBestVoice(voices, targetLocale, 'female');
 
             utterance.lang = matchedVoice?.lang || targetLocale;
             if (matchedVoice) {
               utterance.voice = matchedVoice;
             }
-            utterance.rate = clampSpeechRate(latestSettings.rate);
-            utterance.pitch = clampSpeechPitch(latestSettings.pitch);
+            utterance.rate = clampFemaleSpeechRate(latestSettings.rate);
+            utterance.pitch = clampFemaleSpeechPitch(latestSettings.pitch);
             utterance.onstart = () => {
               if (generation === speakGenerationRef.current) setIsSpeaking(true);
             };

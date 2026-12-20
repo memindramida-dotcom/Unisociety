@@ -76,6 +76,9 @@ import {
 } from '../community/pagesAndGroupsTypes';
 import { useAppLanguage } from '../../context/AppLanguageContext';
 import { useAiFeaturesEnabled } from '../../utils/aiPreferenceStore';
+import { getStoredPiSession } from '../../utils/piIntegration';
+import { openLoginModal } from '../EntryChoiceModal';
+import { createSupabasePost, isSupabaseConfigured } from '../../lib/supabaseClient';
 import {
   extractFirstUrl,
   fetchUniversalLinkPreview,
@@ -1194,7 +1197,23 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
   const handlePublishPost = (e: React.FormEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    const piSession = getStoredPiSession();
+    const isSignedIn = Boolean(isCloudSynced || (piSession?.verified && !piSession.isFallback));
+    if (!isSignedIn) {
+      openLoginModal('กรุณาเข้าสู่ระบบด้วย Pi Network หรือบัญชี Google ก่อนโพสต์ข้อความนะคะ');
+      return;
+    }
+    const draftTextSnapshot = draftText.trim();
     publishDraftPost();
+    if (draftTextSnapshot && isSupabaseConfigured()) {
+      void createSupabasePost({
+        author_id: currentUserId,
+        author_name: effectiveUser.displayName,
+        author_avatar_url: effectiveUser.avatarUrl,
+        content: draftTextSnapshot,
+        privacy: 'public',
+      });
+    }
   };
 
   const handleToggleFollow = (postId: string) => {
@@ -1858,7 +1877,6 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
         ref={cameraCaptureInputRef}
         type="file"
         accept="image/*"
-        capture="environment"
         onChange={(e) =>
           void handleFileInputChange(e, draftMediaMode === 'ai' ? 'ai' : 'photo')
         }

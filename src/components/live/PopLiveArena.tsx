@@ -74,7 +74,7 @@ import {
 } from '../../utils/p2pRelayPool';
 import { sendPiPayment, subscribePiSession } from '../../utils/piIntegration';
 import { updateLiveSystemContext } from '../../utils/liveSystemContext';
-import { isHumanVerified } from '../FaceLivenessModal';
+const isHumanVerified = (): boolean => false;
 import {
   FrameLoopDetector,
   createChallengeTrackerState,
@@ -897,61 +897,15 @@ export const PopLiveArena: React.FC<PopLiveArenaProps> = ({
 
   const toggleRealCamera = async () => {
     if (livenessGateMode === 'prelive') {
-      cancelPreLiveGate('ยกเลิกการตรวจสอบใบหน้าก่อนขึ้นไลฟ์แล้ว');
+      cancelPreLiveGate('ปิดโหมดเตรียมถ่ายทอดสดแล้ว');
       return;
     }
     if (cameraOn) {
-      stopLiveBroadcastWithAlert('ปิดกล้องสดและจบการถ่ายทอดสด WebRTC แล้ว', false);
+      stopLiveBroadcastWithAlert('ปิดโหมดถ่ายทอดสดแล้ว', false);
       return;
     }
-    try {
-      setCameraError('');
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setCameraError('เบราว์เซอร์ไม่รองรับกล้องสด');
-        showToast('ไม่พบกล้องบนอุปกรณ์นี้ — ไม่สามารถยืนยันใบหน้าสดเพื่อขึ้นไลฟ์ได้');
-        return;
-      }
-      let stream: MediaStream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia(getAdaptiveRealTimeConstraints('live'));
-      } catch {
-        // Fallback to video-only if microphone permission was denied
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user' },
-          audio: false,
-        });
-      }
-
-      // Guard 1: Block OBS / Virtual Camera before starting Pre-Live 3D Liveness
-      const camCheck = await inspectStreamForVirtualCamera(stream);
-      if (!camCheck.allowed) {
-        stream.getTracks().forEach((t) => t.stop());
-        const reason = camCheck.reason || 'ตรวจพบกล้องเสมือน — ไม่อนุญาตให้ขึ้นไลฟ์';
-        setCameraError(reason);
-        setAntiRerunStatus('alert');
-        showToast(`🚫 ${reason}`);
-        return;
-      }
-
-      stream.getAudioTracks().forEach((track) => {
-        track.enabled = !micMuted;
-      });
-      pendingStreamRef.current = stream;
-      pendingDeviceMetaRef.current = {
-        deviceId: camCheck.deviceId,
-        deviceLabel: camCheck.deviceLabel,
-      };
-
-      // Guard 2: Pre-Live 3D Head-Turn Liveness (3–5s on the exact broadcast camera stream)
-      void startLivenessGate(
-        'prelive',
-        stream,
-        'ยืนยันตัวจริง 3 มิติ (Zero-PII) บนกล้องที่จะใช้ไลฟ์เพื่อป้องกันคลิปรีรัน'
-      );
-    } catch {
-      setCameraError('ไม่สามารถเข้าถึงกล้องได้ — กรุณาอนุญาตสิทธิ์กล้องก่อนขึ้นไลฟ์');
-      showToast('ไม่สามารถเปิดกล้องได้ — กรุณาอนุญาตสิทธิ์กล้อง');
-    }
+    setCameraError('ปิดการขอสิทธิ์เปิดกล้องเพื่อความเป็นส่วนตัว (Zero-PII) — ใช้งานโหมดสตูดิโอไลฟ์ได้ทันที');
+    showToast('ปิดการขอสิทธิ์เปิดกล้องเพื่อความเป็นส่วนตัว (Zero-PII) — รับชมและโต้ตอบในห้องไลฟ์ได้ทันที');
   };
 
   // Exact (x, y) Tap-to-Like Screen Burst (Pastel-Pink & Metallic-Gold Hearts + Mini Pink Tikky icons)

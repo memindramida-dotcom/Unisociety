@@ -436,56 +436,13 @@ export default function PopStudioEditor() {
     setIsRecording(false);
   }, []);
 
-  // Open Real Live Camera (`facingMode: 'user' | 'environment'`)
+  // Camera permission disabled (Zero-PII) — guide user to upload photo/video directly
   const openLiveCamera = useCallback(
-    async (requestedFacing: 'user' | 'environment') => {
-      setCameraError(null);
+    async (_requestedFacing: 'user' | 'environment') => {
       setIsPlaying(false);
       audioEngineRef.current?.stop();
       stopCameraStream();
-
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setCameraError('เบราว์เซอร์นี้ไม่รองรับการเปิดกล้องสด กรุณาอัปโหลดไฟล์รูป/วิดีโอแทน');
-        return;
-      }
-
-      try {
-        let stream: MediaStream;
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: {
-              facingMode: { ideal: requestedFacing },
-              width: { ideal: 1080 },
-              height: { ideal: 1920 },
-            },
-            audio: true,
-          });
-        } catch {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { ideal: requestedFacing } },
-            audio: false,
-          });
-        }
-
-        mediaStreamRef.current = stream;
-        setMediaKind('camera');
-        setFacingMode(requestedFacing);
-        setMirrorFlip(requestedFacing === 'user');
-        setMediaName(
-          requestedFacing === 'user'
-            ? 'กล้องหน้าสด (กดปุ่มกลางเพื่ออัดหลายช็อต)'
-            : 'กล้องหลังสด (กดปุ่มกลางเพื่ออัดหลายช็อต)'
-        );
-
-        window.requestAnimationFrame(() => {
-          if (cameraVideoRef.current && mediaStreamRef.current) {
-            cameraVideoRef.current.srcObject = mediaStreamRef.current;
-            void cameraVideoRef.current.play().catch(() => {});
-          }
-        });
-      } catch {
-        setCameraError('ไม่ได้รับอนุญาตเข้าถึงกล้อง — คุณยังสามารถอัปโหลดไฟล์วิดีโอ/รูปภาพจริงได้ทันที');
-      }
+      setCameraError('ปิดการขอสิทธิ์เปิดกล้องเพื่อความเป็นส่วนตัว — กรุณาเลือกอัปโหลดไฟล์รูปภาพหรือวิดีโอแทน');
     },
     [stopCameraStream]
   );

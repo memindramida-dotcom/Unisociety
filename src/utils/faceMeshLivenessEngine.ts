@@ -687,17 +687,7 @@ export async function inspectStreamForVirtualCamera(
 
   const settings = typeof videoTrack.getSettings === 'function' ? videoTrack.getSettings() : {};
   const deviceId = settings.deviceId || '';
-  let label = (videoTrack.label || '').trim();
-
-  if (!label && typeof navigator !== 'undefined' && navigator.mediaDevices?.enumerateDevices) {
-    try {
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      const matched = devices.find((d) => d.kind === 'videoinput' && d.deviceId === deviceId);
-      if (matched?.label) label = matched.label.trim();
-    } catch {
-      // Ignore enumerateDevices restrictions
-    }
-  }
+  const label = (videoTrack.label || '').trim();
 
   if (label && VIRTUAL_CAMERA_PATTERNS.test(label)) {
     return {

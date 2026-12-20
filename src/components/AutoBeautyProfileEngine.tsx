@@ -249,44 +249,9 @@ export default function AutoBeautyProfileEngine() {
   }, []);
 
   const handleToggleWebcam = useCallback(async () => {
-    if (useWebcam) {
-      stopWebcamStream();
-      setWebcamError(null);
-      return;
-    }
-
-    setWebcamError(null);
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setWebcamError('เบราว์เซอร์ไม่รองรับกล้องจริง — กำลังรันสตูดิโอ WebGL 60fps');
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: 'user',
-          width: { ideal: 720 },
-          height: { ideal: 1280 },
-        },
-        audio: false,
-      });
-      mediaStreamRef.current = stream;
-      if (webcamVideoRef.current) {
-        webcamVideoRef.current.srcObject = stream;
-        await webcamVideoRef.current.play().catch(() => {});
-      }
-      setUseWebcam(true);
-      // Warm up shared MediaPipe 478-point FaceLandmarker singleton for real AR Beauty 3D tracking
-      void getFaceLandmarkerSingleton()
-        .then((lm) => {
-          landmarkerRef.current = lm;
-        })
-        .catch(() => {});
-    } catch {
-      setWebcamError('ไม่ได้รับสิทธิ์เปิดกล้อง — ใช้โหมดสตูดิโอจำลอง WebGL 60fps');
-      stopWebcamStream();
-    }
-  }, [useWebcam, stopWebcamStream]);
+    stopWebcamStream();
+    setWebcamError('ปิดการเข้าถึงกล้องเพื่อความเป็นส่วนตัว Zero-PII — กำลังใช้โหมดสตูดิโอ WebGL 60fps');
+  }, [stopWebcamStream]);
 
   const currentEditingProfile = savedProfiles[editingUserId] ?? savedProfiles.user_mind;
   const activeSetupCategory =

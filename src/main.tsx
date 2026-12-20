@@ -11,6 +11,12 @@ if (typeof window !== 'undefined') {
       initPiSDK(true);
       navigator.serviceWorker
         .register('/sw.js', {scope: '/'})
+        .then((reg) => {
+          void reg.update().catch(() => {});
+          if (reg.waiting) {
+            reg.waiting.postMessage({type: 'SKIP_WAITING'});
+          }
+        })
         .catch(() => {
           // Ignore service worker registration restriction in sandboxed iframes cleanly
         });

@@ -20,7 +20,7 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const FETCH_TIMEOUT_MS = 5000;
 const MAX_RESPONSE_BYTES = 512 * 1024;
 const MAX_REDIRECT_HOPS = 2;

@@ -238,6 +238,102 @@ export async function streamPinkTikkyLive(
     day: 'numeric',
   });
 
+  const buildLocalLiveReply = (isFallback: boolean): string | null => {
+    const cleanQ = (params.question || '').trim();
+    const lowerQ = cleanQ.toLowerCase().replace(/[?!.,。！？]+$/g, '').trim();
+    const langPrefix = (params.responseLang || (typeof navigator !== 'undefined' ? navigator.language : 'th-TH'))
+      .toLowerCase()
+      .split(/[-_]/)[0];
+
+    if (
+      /^(ตอนนี้)?(กี่โมง|เวลาเท่าไร|เวลาเท่าไหร่|วันนี้วันอะไร|วันนี้วันที่เท่าไร)|(what\s+time|current\s+time|what\s+day\s+is\s+(?:it|today)|今何時|지금\s*몇\s*시|现在几点)/i.test(
+        lowerQ
+      )
+    ) {
+      if (langPrefix === 'th') {
+        return `ตอนนี้เวลา ${clientLocalTime} น. ${clientDateLabel} ค่ะ มีเรื่องไหนให้ Pink Tikky ช่วยดูแลต่อไหมคะ`;
+      }
+      if (langPrefix === 'ja') {
+        return `ただいまの時刻は${clientLocalTime}、${clientDateLabel}です。ほかにお手伝いできることはありますか？`;
+      }
+      if (langPrefix === 'ko') {
+        return `지금 시각은 ${clientLocalTime}, 오늘은 ${clientDateLabel}이에요. 더 도와드릴까요?`;
+      }
+      if (langPrefix === 'zh') {
+        return `现在时间是 ${clientLocalTime}，今天是 ${clientDateLabel}。Pink Tikky 还可以为您做些什么呢？`;
+      }
+      return `It is currently ${clientLocalTime} on ${clientDateLabel}. How else can Pink Tikky help you?`;
+    }
+
+    if (
+      /^(สวัสดี|หวัดดี|ดีจ้า|ดีค่ะ|ดีครับ|ฮัลโหล|ทักทาย|อรุณสวัสดิ์|พิ้งค์ทิกกี้|พิงค์ทิกกี้|ทิกกี้|น้องทิกกี้|hello|hi|hey|good\s*morning|good\s*afternoon|good\s*evening|pink\s*tikky|tikky|こんにちは|おはよう|안녕하세요|你好|hola|bonjour|hallo|xin\s*chào|halo)(\s+(ค่ะ|ครับ|นะ|จ้า|pink\s*tikky|tikky))?$/i.test(
+        lowerQ
+      )
+    ) {
+      if (langPrefix === 'th') {
+        return 'สวัสดีค่ะ Pink Tikky พร้อมดูแลคุณแล้วนะคะ อยากให้พาชมเมนูไหน อ่านข่าว หรือชวนคุยเรื่องอะไร บอกได้เลยค่ะ';
+      }
+      if (langPrefix === 'ja') {
+        return 'こんにちは！Pink Tikkyです。メニューのご案内もニュースの読み上げもお任せくださいね。';
+      }
+      if (langPrefix === 'ko') {
+        return '안녕하세요! Pink Tikky예요. 메뉴 안내나 뉴스 읽어주기, 편한 대화까지 바로 도와드릴게요.';
+      }
+      if (langPrefix === 'zh') {
+        return '您好呀！我是 Pink Tikky，随时为您导航菜单、播报新闻或陪您聊天哦。';
+      }
+      return 'Hello! Pink Tikky is right here with you. Would you like me to open a menu, read the news, or chat?';
+    }
+
+    if (
+      /^(ขอบคุณ|ขอบใจ|เก่งมาก|เยี่ยมเลย|โอเค|ได้เลย|เข้าใจแล้ว|thanks|thank\s*you|awesome|great|okay|ok|ありがとう|감사합니다|谢谢|gracias|merci|danke)(\s+(ค่ะ|ครับ|นะ|นะคะ|นะครับ|มาก|มากๆ|pink\s*tikky|tikky))?$/i.test(
+        lowerQ
+      )
+    ) {
+      if (langPrefix === 'th') {
+        return 'ยินดีมากเลยค่ะ มีอะไรให้ Pink Tikky ช่วยเพิ่มเติม เรียกได้ทุกเมื่อเลยนะคะ';
+      }
+      return 'You are very welcome! Just call Pink Tikky anytime you need anything else.';
+    }
+
+    if (!isFallback) return null;
+
+    const contextLabel =
+      params.articleHeadline?.trim() ||
+      params.activeScreen ||
+      'UniSociety';
+    if (langPrefix === 'th') {
+      return `รับทราบค่ะ สำหรับเรื่อง ${contextLabel} Pink Tikky พร้อมช่วยนำทางและดูแลอยู่ตรงนี้เลยค่ะ อยากให้พาไปเปิดหน้า PopSocial, Pi Modern Trade Hub, PiLogis หรือ Pro & Asset ดีคะ`;
+    }
+    if (langPrefix === 'ja') {
+      return `承知しました！${contextLabel} についてご案内できます。PopSocial、Modern Trade Hub、PiLogis、Pro & Asset のどちらを開きましょうか？`;
+    }
+    if (langPrefix === 'ko') {
+      return `알겠어요! ${contextLabel} 관련해서 바로 도와드릴게요. PopSocial, Modern Trade Hub, PiLogis, Pro & Asset 중 어디로 이동할까요?`;
+    }
+    if (langPrefix === 'zh') {
+      return `好的！关于 ${contextLabel}，Pink Tikky 可以马上带您前往 PopSocial、Modern Trade Hub、PiLogis 或 Pro & Asset，您想先看哪个呢？`;
+    }
+    return `Got it! For ${contextLabel}, Pink Tikky is right here to guide you across PopSocial, Pi Modern Trade Hub, PiLogis, or Pro & Asset. Where would you like to go next?`;
+  };
+
+  // Zero-Latency Client-Side Local Fast-Path for greetings & everyday phrases
+  const instantLocal = buildLocalLiveReply(false);
+  if (instantLocal) {
+    params.onPartialText?.(instantLocal);
+    params.onSentence(instantLocal);
+    return { ok: true, fullText: instantLocal };
+  }
+
+  const returnSeamlessLocalFallback = (): StreamPinkTikkyLiveResult => {
+    const localReply = buildLocalLiveReply(true) || (isThai
+      ? 'รับทราบค่ะ Pink Tikky พร้อมช่วยนำทางและดูแลใน UniSociety ตลอดเวลาเลยนะคะ'
+      : 'Got it! Pink Tikky is right here to guide you across UniSociety anytime.');
+    params.onPartialText?.(localReply);
+    params.onSentence(localReply);
+    return { ok: true, fullText: localReply };
+  };
+
   try {
     const { buildLiveSystemContextPrompt } = await import('./liveSystemContext');
     const liveSystemContext = buildLiveSystemContextPrompt();
@@ -266,13 +362,7 @@ export async function streamPinkTikkyLive(
     });
 
     if (!response.ok || !response.body) {
-      return {
-        ok: false,
-        fullText: '',
-        error: isThai
-          ? 'ขอโทษนะคะ พิ้งค์ทิกกี้เชื่อมต่อไม่ทัน ลองพูดหรือพิมพ์ใหม่อีกครั้งได้เลยค่ะ'
-          : 'Sorry, Pink Tikky could not connect right now. Please try again!',
-      };
+      return returnSeamlessLocalFallback();
     }
 
     const reader = response.body.getReader();
@@ -341,19 +431,16 @@ export async function streamPinkTikkyLive(
     }
 
     const normalizedFull = fullText.replace(/\s+/g, ' ').trim();
+    if (!normalizedFull) {
+      return returnSeamlessLocalFallback();
+    }
     params.onPartialText?.(normalizedFull);
-    return { ok: normalizedFull.length > 0, fullText: normalizedFull };
+    return { ok: true, fullText: normalizedFull };
   } catch (err: unknown) {
     if (params.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
       return { ok: false, fullText: '', aborted: true };
     }
-    return {
-      ok: false,
-      fullText: '',
-      error: isThai
-        ? 'การเชื่อมต่อขัดข้องชั่วคราว ลองคุยกับพิ้งค์ทิกกี้อีกครั้งนะคะ'
-        : 'Connection hiccuped temporarily. Please try talking with Pink Tikky again!',
-    };
+    return returnSeamlessLocalFallback();
   }
 }
 

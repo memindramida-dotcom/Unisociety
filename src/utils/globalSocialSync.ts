@@ -15,6 +15,7 @@ import {
 } from 'firebase/firestore';
 import {
   OperationType,
+  auth,
   db,
   isFirestoreQuotaPaused,
   logFirestoreError,
@@ -28,7 +29,7 @@ import {
   stripUndefinedDeep,
 } from './mediaPosterAndFit';
 import { getPiSession } from './piIntegration';
-import { HUMAN_VERIFIED_STORAGE_KEY } from '../components/FaceLivenessModal';
+const HUMAN_VERIFIED_STORAGE_KEY = 'unisociety_human_verified_v1';
 
 export interface PublicProfileRecord {
   userId: string;
@@ -120,14 +121,36 @@ function isPublicStory(story: FeedStoryItem): boolean {
   return !story.privacy || story.privacy === 'public';
 }
 
+/**
+ * Strict Local-First Guard for Guest Mode:
+ * Returns true ONLY when the user has actively signed in (Google Auth or verified Pi Network).
+ * Guest visitors read immediately from Local-First storage (localStorage / IndexedDB) & P2P Mesh
+ * without opening heavy automatic cloud queries on page load.
+ */
+export function hasSignedInCloudSession(): boolean {
+  try {
+    if (auth.currentUser && auth.currentUser.uid) {
+      return true;
+    }
+  } catch {
+    // Ignore auth init errors safely
+  }
+  const pi = getPiSession();
+  return Boolean(pi?.verified && !pi.isFallback);
+}
+
 // ============================================================================
-// REAL-TIME COMMUNITY SUBSCRIPTIONS (No Composite Indexes Required)
+// REAL-TIME COMMUNITY SUBSCRIPTIONS (Local-First for Guests; Cloud on Login)
 // ============================================================================
 
 export function subscribePublicProfiles(
-  onUpdate: (profiles: PublicProfileRecord[]) => void
+  onUpdate: (profiles: PublicProfileRecord[]) => void,
+  options?: { allowGuestCloudSync?: boolean }
 ): Unsubscribe {
   if (isFirestoreQuotaPaused()) {
+    return () => {};
+  }
+  if (!options?.allowGuestCloudSync && !hasSignedInCloudSession()) {
     return () => {};
   }
   const q = query(
@@ -171,9 +194,13 @@ export function subscribePublicProfiles(
  * (`status === 'deleted'`) so peer devices immediately purge deleted posts & their IndexedDB chunks.
  */
 export function subscribeGlobalPosts(
-  onUpdate: (records: GlobalPostRecord[], tombstonedIds?: string[]) => void
+  onUpdate: (records: GlobalPostRecord[], tombstonedIds?: string[]) => void,
+  options?: { allowGuestCloudSync?: boolean }
 ): Unsubscribe {
   if (isFirestoreQuotaPaused()) {
+    return () => {};
+  }
+  if (!options?.allowGuestCloudSync && !hasSignedInCloudSession()) {
     return () => {};
   }
   const q = query(
@@ -234,9 +261,13 @@ export function subscribeGlobalPosts(
 }
 
 export function subscribeGlobalStories(
-  onUpdate: (records: GlobalStoryRecord[]) => void
+  onUpdate: (records: GlobalStoryRecord[]) => void,
+  options?: { allowGuestCloudSync?: boolean }
 ): Unsubscribe {
   if (isFirestoreQuotaPaused()) {
+    return () => {};
+  }
+  if (!options?.allowGuestCloudSync && !hasSignedInCloudSession()) {
     return () => {};
   }
   const q = query(
@@ -276,9 +307,13 @@ export function subscribeGlobalStories(
 }
 
 export function subscribeGlobalClips(
-  onUpdate: (records: GlobalClipRecord[]) => void
+  onUpdate: (records: GlobalClipRecord[]) => void,
+  options?: { allowGuestCloudSync?: boolean }
 ): Unsubscribe {
   if (isFirestoreQuotaPaused()) {
+    return () => {};
+  }
+  if (!options?.allowGuestCloudSync && !hasSignedInCloudSession()) {
     return () => {};
   }
   const q = query(

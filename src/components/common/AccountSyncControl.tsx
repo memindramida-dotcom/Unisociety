@@ -3,6 +3,8 @@ import { Check, Cloud, Loader2, LogIn, LogOut, Smartphone, X } from 'lucide-reac
 import { useAccountSync } from '../../context/AccountSyncContext';
 import { useAccessibility } from '../../context/AccessibilityContext';
 
+import { OPEN_LOGIN_MODAL_EVENT } from '../EntryChoiceModal';
+
 interface AccountSyncControlProps {
   compact?: boolean;
   placement?: 'down' | 'up';
@@ -10,11 +12,6 @@ interface AccountSyncControlProps {
 }
 
 export const AccountSyncControl: React.FC<AccountSyncControlProps> = (props) => {
-  // Keep top headers completely unobstructed (Accessibility & Language controls stay clear);
-  // cross-device cloud sync runs 100% automatically in the background via AccountSyncProvider.
-  if (props.compact) {
-    return null;
-  }
   return <AccountSyncControlInner {...props} />;
 };
 
@@ -30,20 +27,15 @@ const AccountSyncControlInner: React.FC<AccountSyncControlProps> = ({
     isSigningIn,
     syncError,
     clearSyncError,
-    signInWithGoogle,
     signOutAccount,
     effectiveUser,
   } = useAccountSync();
   const { announce } = useAccessibility();
   const [menuOpen, setMenuOpen] = useState(false);
 
-  const handleSignIn = async () => {
-    announce('กำลังเปิดหน้าต่างเข้าสู่ระบบเพื่อซิงก์บัญชีข้ามอุปกรณ์');
-    const ok = await signInWithGoogle();
-    if (ok) {
-      announce('เชื่อมต่อบัญชีข้ามอุปกรณ์สำเร็จแล้ว');
-      setMenuOpen(false);
-    }
+  const handleSignIn = () => {
+    announce('กำลังเปิดหน้าต่างเข้าสู่ระบบ UniSociety');
+    window.dispatchEvent(new CustomEvent(OPEN_LOGIN_MODAL_EVENT));
   };
 
   const handleSignOut = async () => {
@@ -53,10 +45,11 @@ const AccountSyncControlInner: React.FC<AccountSyncControlProps> = ({
   };
 
   if (!authReady) {
+    if (compact) return null;
     return (
       <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/80 border border-[#D4AF37]/45 text-[11px] font-bold text-[#1B4332]">
         <Loader2 className="w-3.5 h-3.5 animate-spin text-[#B98D26]" />
-        {!compact && <span>กำลังเชื่อมบัญชี...</span>}
+        <span>กำลังเชื่อมบัญชี...</span>
       </span>
     );
   }
@@ -66,12 +59,12 @@ const AccountSyncControlInner: React.FC<AccountSyncControlProps> = ({
       <div className="relative">
         <button
           type="button"
-          onClick={() => void handleSignIn()}
+          onClick={() => handleSignIn()}
           disabled={isSigningIn}
-          aria-label="เข้าสู่ระบบด้วย Google เพื่อซิงก์คอมและมือถือให้ตรงกัน"
-          title="เข้าสู่ระบบด้วย Google เพื่อซิงก์โพสต์ สตอรี่ และโปรไฟล์ตรงกันทุกอุปกรณ์"
-          className={`${fullWidth ? 'w-full justify-center' : ''} min-h-[38px] sm:min-h-[40px] ${
-            compact ? 'px-2.5 sm:px-3' : 'px-3 sm:px-3.5'
+          aria-label="เข้าสู่ระบบ UniSociety (Pi Network หรือ Google)"
+          title="เข้าสู่ระบบด้วย Pi Network หรือบัญชี Google"
+          className={`${fullWidth ? 'w-full justify-center' : ''} ${
+            compact ? 'min-h-[36px] px-2.5 sm:px-3' : 'min-h-[38px] sm:min-h-[40px] px-3 sm:px-3.5'
           } py-1.5 rounded-full bg-[#1B4332] hover:bg-[#143326] text-[#F6DE92] border border-[#D4AF37]/80 text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0`}
         >
           {isSigningIn ? (
@@ -79,7 +72,7 @@ const AccountSyncControlInner: React.FC<AccountSyncControlProps> = ({
           ) : (
             <LogIn className="w-3.5 h-3.5 shrink-0" />
           )}
-          <span>{compact ? 'ซิงก์บัญชี' : 'ซิงก์บัญชีข้ามอุปกรณ์'}</span>
+          <span className={compact ? 'hidden sm:inline' : ''}>เข้าสู่ระบบ</span>
         </button>
 
         {syncError && (

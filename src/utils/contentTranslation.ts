@@ -13,6 +13,12 @@
  *   detection, zero overlap with original video audio, and safe fallback signaling.
  */
 
+import {
+  clampFemaleSpeechPitch,
+  clampFemaleSpeechRate,
+  selectBestVoice,
+} from '../services/PinkTikkyVoiceSettings';
+
 export type ContentLanguageCode =
   | 'th'
   | 'en'
@@ -665,19 +671,7 @@ class VideoAudioDubEngine {
       const voices = window.speechSynthesis.getVoices();
       if (!voices || voices.length === 0) return null;
       const option = getContentLanguageOption(lang);
-      const exactLocale = option.speechLocale.toLowerCase();
-      const prefix = lang.toLowerCase();
-
-      const exact = voices.find((v) => v.lang.toLowerCase() === exactLocale);
-      if (exact) return exact;
-
-      const prefixMatch = voices.find(
-        (v) =>
-          v.lang.toLowerCase().startsWith(`${prefix}-`) ||
-          v.lang.toLowerCase().startsWith(`${prefix}_`) ||
-          v.lang.toLowerCase() === prefix
-      );
-      return prefixMatch ?? null;
+      return selectBestVoice(voices, option.speechLocale, 'female');
     } catch {
       return null;
     }
@@ -772,14 +766,16 @@ class VideoAudioDubEngine {
     this.clearLoopTimer();
 
     try {
-      window.speechSynthesis.cancel();
+      if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+        window.speechSynthesis.cancel();
+      }
       const utterance = new SpeechSynthesisUtterance(textToSpeak);
       utterance.lang = voice?.lang || meta.speechLocale;
       if (voice) {
         utterance.voice = voice;
       }
-      utterance.rate = 1.0;
-      utterance.pitch = 1.0;
+      utterance.rate = clampFemaleSpeechRate(0.98);
+      utterance.pitch = clampFemaleSpeechPitch(1.18);
       utterance.volume = 1.0;
 
       this.ownerId = ownerId;

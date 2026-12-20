@@ -37,30 +37,18 @@ import { PinkTikkyNavigatorProvider } from './context/PinkTikkyNavigatorContext'
 import { stopAllFeedAndEmbeddedMedia } from './utils/singleAudioManager';
 import { PagesAndGroupsHub } from './components/community/PagesAndGroupsHub';
 import {
-  clearJustAcceptedFlag,
   dispatchLegalGateWarning,
   isLegalConsentAccepted,
-  markLegalConsentAccepted,
 } from './services/PinkTikkyCompanionLifecycle';
 import { PWAInstallHubBanner } from './components/pwa/PWAInstallHubBanner';
+import { EntryChoiceModal, OPEN_LOGIN_MODAL_EVENT } from './components/EntryChoiceModal';
+import { FirstTimeWelcomeModal } from './components/FirstTimeWelcomeModal';
 import {
-  FaceLivenessModal,
-  HUMAN_VERIFIED_EVENT,
-  isHumanVerified,
-  setHumanVerified,
-} from './components/FaceLivenessModal';
-import { EntryChoiceModal } from './components/EntryChoiceModal';
-import { OneTapApproveNotificationModal } from './components/OneTapApproveNotificationModal';
-import {
-  getStoredPiSession,
   subscribePiSession,
   type PiUserSession,
 } from './utils/piIntegration';
 import { updateLiveSystemContext } from './utils/liveSystemContext';
-import {
-  getPermanentVerifiedAccount,
-  type SyncedAccountProfile,
-} from './utils/mobileVerifyClient';
+import { syncSupabaseOnLogin } from './lib/supabaseClient';
 
 const NAV_SESSION_STORAGE_KEY = 'unisociety_nav_state_v1';
 const VALID_SCREENS: ReadonlySet<AppScreenId> = new Set<AppScreenId>([
@@ -102,8 +90,7 @@ const readPersistedNavState = (): { screen: AppScreenId; route: PopSocialRouteId
 };
 
 const UniSocietyAppShell: React.FC = () => {
-  const { effectiveUser, verifiedAccount, applyApprovedDeviceProfile, syncPublicProfileNow } =
-    useAccountSync();
+  const { effectiveUser, syncPublicProfileNow } = useAccountSync();
   const { appLang, setAppLang } = useAppLanguage();
   const {
     voiceModalOpen,
@@ -125,98 +112,55 @@ const UniSocietyAppShell: React.FC = () => {
   }>({ open: false, pageId: null });
   const [profileTarget, setProfileTarget] = useState<ProfileTargetDescriptor | null>(null);
   const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
-  const [piSession, setPiSession] = useState<PiUserSession | null>(() => getStoredPiSession());
-  const [humanVerified, setHumanVerifiedState] = useState<boolean>(() => isHumanVerified());
-  const isRealVerifiedPi = Boolean(piSession?.username && piSession.verified && !piSession.isFallback);
-  const hasVerifiedAccess = Boolean(
-    isRealVerifiedPi ||
-      humanVerified ||
-      verifiedAccount?.verified ||
-      effectiveUser.kycStatus === 'verified'
-  );
-
-  const initialHasVerified = React.useMemo(() => {
-    const storedPi = getStoredPiSession();
-    const realPi = Boolean(storedPi?.username && storedPi.verified && !storedPi.isFallback);
-    const permanent = Boolean(getPermanentVerifiedAccount()?.verified);
-    return Boolean(realPi || isHumanVerified() || permanent);
-  }, []);
-
-  // Show Facebook-simple EntryChoiceModal only when the user has not yet verified on this browser
-  const [entryChoiceOpen, setEntryChoiceOpen] = useState<boolean>(() => !initialHasVerified);
-  const [livenessModalState, setLivenessModalState] = useState<{
-    open: boolean;
-    source: 'entry' | 'profile';
-  }>({
-    open: false,
-    source: 'entry',
-  });
-  const pendingEntryActionRef = React.useRef<(() => void) | null>(null);
+  // Never force the Login Modal on first open — users browse in Guest Mode immediately after 1-time Welcome.
+  const [welcomeAccepted, setWelcomeAccepted] = useState<boolean>(() => isLegalConsentAccepted());
+  const [entryChoiceOpen, setEntryChoiceOpen] = useState<boolean>(false);
+  const [loginModalReason, setLoginModalReason] = useState<string | undefined>(undefined);
 
   React.useEffect(() => {
-    const handleVerifiedChange = () => {
-      setHumanVerifiedState(isHumanVerified());
+    const handleOpenLoginModal = (ev: Event) => {
+      const customEv = ev as CustomEvent<{ reason?: string }>;
+      setLoginModalReason(customEv.detail?.reason);
+      setEntryChoiceOpen(true);
     };
-    window.addEventListener(HUMAN_VERIFIED_EVENT, handleVerifiedChange);
-    const unsubPi = subscribePiSession((nextSession) => {
-      setPiSession(nextSession);
+    window.addEventListener(OPEN_LOGIN_MODAL_EVENT, handleOpenLoginModal);
+    const unsubPi = subscribePiSession(() => {
+      // Keep Pi session listener active
     });
     return () => {
-      window.removeEventListener(HUMAN_VERIFIED_EVENT, handleVerifiedChange);
+      window.removeEventListener(OPEN_LOGIN_MODAL_EVENT, handleOpenLoginModal);
       unsubPi();
     };
   }, []);
 
-  const runPendingOrEnterPopSocial = () => {
-    const pending = pendingEntryActionRef.current;
-    pendingEntryActionRef.current = null;
-    if (pending) {
-      pending();
-      return;
-    }
-    setProfileTarget(null);
-    setActiveScreen('popsocial');
-    setActiveRoute('hub');
-    setToolContext(undefined);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
   const handlePiEntrySuccess = (session: PiUserSession) => {
-    setPiSession(session);
-    setHumanVerified(true);
-    setHumanVerifiedState(true);
     setEntryChoiceOpen(false);
-    setLivenessModalState({ open: false, source: 'entry' });
-    void syncPublicProfileNow();
-    runPendingOrEnterPopSocial();
-  };
-
-  const handleOneTapApproveLoginSuccess = (
-    profile: SyncedAccountProfile,
-    sessionToken: string
-  ) => {
-    applyApprovedDeviceProfile(profile, sessionToken);
-    setHumanVerified(true);
-    setHumanVerifiedState(true);
-    markLegalConsentAccepted();
-    clearJustAcceptedFlag();
-    setEntryChoiceOpen(false);
-    setLivenessModalState({ open: false, source: 'entry' });
+    setLoginModalReason(undefined);
+    setWelcomeAccepted(true);
     updateLiveSystemContext({ kycStatus: 'verified' });
     void syncPublicProfileNow();
-    runPendingOrEnterPopSocial();
+    void syncSupabaseOnLogin({
+      id: session.uid,
+      username: session.username,
+      display_name: `@${session.username}`,
+      role_title: effectiveUser.roleTitle,
+      avatar_url: effectiveUser.avatarUrl,
+      auth_provider: 'pi_network',
+    });
   };
 
-  const handleHumanLivenessComplete = () => {
-    setHumanVerifiedState(true);
-    const wasProfileRescan = livenessModalState.source === 'profile';
-    setLivenessModalState({ open: false, source: 'entry' });
+  const handleGoogleEntrySuccess = () => {
     setEntryChoiceOpen(false);
-    updateLiveSystemContext({ kycStatus: 'verified' });
+    setLoginModalReason(undefined);
+    setWelcomeAccepted(true);
     void syncPublicProfileNow();
-    if (!wasProfileRescan) {
-      runPendingOrEnterPopSocial();
-    }
+    void syncSupabaseOnLogin({
+      id: effectiveUser.displayName || 'google-user',
+      display_name: effectiveUser.displayName,
+      role_title: effectiveUser.roleTitle,
+      avatar_url: effectiveUser.avatarUrl,
+      auth_provider: 'google',
+    });
   };
 
   const prevNavKeyRef = React.useRef<string>(`${activeScreen}:${activeRoute}`);
@@ -257,75 +201,45 @@ const UniSocietyAppShell: React.FC = () => {
   };
 
   const handleOpenPillar = (pillar: EcosystemPillarId) => {
-    const openTarget = () => {
-      setActiveScreen(pillar);
-      setToolContext(undefined);
-      if (pillar === 'popsocial') {
-        setActiveRoute('hub');
-      }
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    };
-
-    if (!hasVerifiedAccess) {
-      pendingEntryActionRef.current = openTarget;
-      setEntryChoiceOpen(true);
-      return;
-    }
-
     if (!isLegalConsentAccepted()) {
       dispatchLegalGateWarning();
       return;
     }
-    openTarget();
+    setActiveScreen(pillar);
+    setToolContext(undefined);
+    if (pillar === 'popsocial') {
+      setActiveRoute('hub');
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleNavigatePopSocial = (route: PopSocialRouteId, context?: string) => {
-    const openTarget = () => {
-      setProfileTarget(null);
-      setActiveScreen('popsocial');
-      setActiveRoute(route);
-      setToolContext(context);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    };
-
-    if (!hasVerifiedAccess) {
-      pendingEntryActionRef.current = openTarget;
-      setEntryChoiceOpen(true);
-      return;
-    }
-
     if (activeScreen === 'home' && !isLegalConsentAccepted()) {
       dispatchLegalGateWarning();
       return;
     }
-    openTarget();
+    setProfileTarget(null);
+    setActiveScreen('popsocial');
+    setActiveRoute(route);
+    setToolContext(context);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleOpenNodeDashboard = () => {
-    const openTarget = () => {
-      setProfileTarget(null);
-      setActiveScreen('popsocial');
-      setActiveRoute('hub');
-      setToolContext(undefined);
-      window.setTimeout(() => {
-        const nodeEl = document.getElementById('unisociety-node-dashboard');
-        if (nodeEl) {
-          nodeEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
-      }, 120);
-    };
-
-    if (!hasVerifiedAccess) {
-      pendingEntryActionRef.current = openTarget;
-      setEntryChoiceOpen(true);
-      return;
-    }
-
     if (activeScreen === 'home' && !isLegalConsentAccepted()) {
       dispatchLegalGateWarning();
       return;
     }
-    openTarget();
+    setProfileTarget(null);
+    setActiveScreen('popsocial');
+    setActiveRoute('hub');
+    setToolContext(undefined);
+    window.setTimeout(() => {
+      const nodeEl = document.getElementById('unisociety-node-dashboard');
+      if (nodeEl) {
+        nodeEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 120);
   };
 
   const handleOpenProfileTarget = (target: ProfileTargetDescriptor | null) => {
@@ -465,7 +379,6 @@ const UniSocietyAppShell: React.FC = () => {
                 onNavigateRoute={(route) => handleNavigatePopSocial(route)}
                 onBackToHub={() => handleNavigatePopSocial('hub')}
                 onBackToHome={handleBackToHome}
-                onOpenFaceLiveness={() => setLivenessModalState({ open: true, source: 'profile' })}
                 onOpenLegal={() => handleOpenLegal('privacy')}
               />
             ) : (
@@ -551,67 +464,50 @@ const UniSocietyAppShell: React.FC = () => {
         </div>
       )}
 
-      {!livenessModalState.open && (
-        <>
-          {/* Pink Tikky 3-Stage Voice-First Onboarding, Legal Gatekeeping & Timezone Greeting (Zero Home Popups) */}
-          <PinkTikkyCompanionOverlay
-            activeScreen={activeScreen}
-            entryGateOpen={entryChoiceOpen && !hasVerifiedAccess}
-            onNavigateHome={handleBackToHome}
-            onOpenLegal={handleOpenLegal}
-            onOpenPillar={handleOpenPillar}
-            onNavigateRoute={(route) => handleNavigatePopSocial(route)}
-          />
+      {/* Pink Tikky 3-Stage Voice-First Onboarding, Legal Gatekeeping & Timezone Greeting (Zero Home Popups) */}
+      <PinkTikkyCompanionOverlay
+        activeScreen={activeScreen}
+        entryGateOpen={entryChoiceOpen || !welcomeAccepted}
+        onNavigateHome={handleBackToHome}
+        onOpenLegal={handleOpenLegal}
+        onOpenPillar={handleOpenPillar}
+        onNavigateRoute={(route) => handleNavigatePopSocial(route)}
+      />
 
-          {/* Persistent Global App-Wide Floating Pink Tikky AI Voice Navigator & Screen Pointer */}
-          <PinkTikkyAnchor
-            activeScreen={activeScreen}
-            activeRoute={activeRoute}
-            onNavigateHome={handleBackToHome}
-            onNavigateRoute={(route) => handleNavigatePopSocial(route)}
-            onOpenPillar={handleOpenPillar}
-            onNavigateLegal={handleOpenLegal}
-            onCloseGlobalOverlays={handleCloseGlobalOverlays}
-          />
+      {/* Persistent Global App-Wide Floating Pink Tikky AI Voice Navigator & Screen Pointer */}
+      <PinkTikkyAnchor
+        activeScreen={activeScreen}
+        activeRoute={activeRoute}
+        onNavigateHome={handleBackToHome}
+        onNavigateRoute={(route) => handleNavigatePopSocial(route)}
+        onOpenPillar={handleOpenPillar}
+        onNavigateLegal={handleOpenLegal}
+        onCloseGlobalOverlays={handleCloseGlobalOverlays}
+      />
 
-          {/* Non-intrusive Standalone PWA Install (gated strictly to beforeinstallprompt & non-dismissed) */}
-          <PWAInstallHubBanner />
-        </>
+      {/* Non-intrusive Standalone PWA Install (gated strictly to beforeinstallprompt & non-dismissed) */}
+      <PWAInstallHubBanner />
+
+      {/* One-Time First-Visit Welcome Modal (Pink Tikky Voice + Single Checkbox + Start Button, saved in localStorage) */}
+      {!welcomeAccepted && activeScreen !== 'legal' && (
+        <FirstTimeWelcomeModal
+          onAccepted={() => setWelcomeAccepted(true)}
+          onOpenLegal={handleOpenLegal}
+        />
       )}
 
-      {/* Facebook-Simple Entry Modal (One-Tap Approve + One-Time Pi / Mobile Verification, Zero QR) */}
-      {entryChoiceOpen && !hasVerifiedAccess && !livenessModalState.open && (
+      {/* Optional 2-Button Login Modal (Pi Network + Google Sign-In) — opens ONLY when user clicks Sign In or performs an identity-required action */}
+      {entryChoiceOpen && (
         <EntryChoiceModal
+          reason={loginModalReason}
           onPiLoginSuccess={handlePiEntrySuccess}
-          onOneTapApproveSuccess={handleOneTapApproveLoginSuccess}
-          onSelectHumanFirst={() => {
-            setEntryChoiceOpen(false);
-            setLivenessModalState({ open: true, source: 'entry' });
-          }}
+          onGoogleLoginSuccess={handleGoogleEntrySuccess}
           onDismiss={() => {
-            pendingEntryActionRef.current = null;
             setEntryChoiceOpen(false);
+            setLoginModalReason(undefined);
           }}
         />
       )}
-
-      {/* Mobile-Only One-Time 3D Face Liveness Modal (Never forces re-scan once verified = true) */}
-      {livenessModalState.open && (
-        <FaceLivenessModal
-          isMandatory={false}
-          onVerifiedComplete={handleHumanLivenessComplete}
-          onCloseOptional={() => {
-            const wasEntry = livenessModalState.source === 'entry';
-            setLivenessModalState({ open: false, source: 'entry' });
-            if (wasEntry && !hasVerifiedAccess) {
-              setEntryChoiceOpen(true);
-            }
-          }}
-        />
-      )}
-
-      {/* Global Facebook-Style One-Tap Approve Listener on Already-Logged-In Verified Devices */}
-      {hasVerifiedAccess && <OneTapApproveNotificationModal />}
     </>
   );
 };

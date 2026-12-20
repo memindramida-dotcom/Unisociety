@@ -89,13 +89,17 @@ export const MIN_SPEECH_RATE = 0.7;
 export const MAX_SPEECH_RATE = 1.3;
 export const MIN_SPEECH_PITCH = 0.8;
 export const MAX_SPEECH_PITCH = 1.3;
+export const FEMALE_VOICE_MIN_RATE = 0.95;
+export const FEMALE_VOICE_MAX_RATE = 1.0;
+export const FEMALE_VOICE_MIN_PITCH = 1.15;
+export const FEMALE_VOICE_MAX_PITCH = 1.25;
 export const RATE_STEP = 0.12;
 
 export const DEFAULT_VOICE_SETTINGS: Readonly<PinkTikkyVoiceSettingsState> = Object.freeze({
   lang: 'th-TH',
   voiceGender: 'female',
   rate: 0.98,
-  pitch: 1.15,
+  pitch: 1.18,
   isMuted: false,
 });
 
@@ -310,6 +314,24 @@ export function clampSpeechPitch(value: number): number {
   return Math.round(clamped * 100) / 100;
 }
 
+/**
+ * Natural feminine speaking rate strictly within 0.95 - 1.0
+ */
+export function clampFemaleSpeechRate(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_VOICE_SETTINGS.rate;
+  const clamped = Math.min(FEMALE_VOICE_MAX_RATE, Math.max(FEMALE_VOICE_MIN_RATE, value));
+  return Math.round(clamped * 100) / 100;
+}
+
+/**
+ * Natural feminine speaking pitch strictly within 1.15 - 1.25
+ */
+export function clampFemaleSpeechPitch(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_VOICE_SETTINGS.pitch;
+  const clamped = Math.min(FEMALE_VOICE_MAX_PITCH, Math.max(FEMALE_VOICE_MIN_PITCH, value));
+  return Math.round(clamped * 100) / 100;
+}
+
 export function getLangPrefix(lang: string): string {
   return (lang || 'th-TH').trim().toLowerCase().split(/[-_]/)[0] || 'th';
 }
@@ -465,13 +487,28 @@ export function normalizeBrandNameForSpeech(rawText: string): string {
     .trim();
 }
 
-export function cancelActiveSpeechSynthesis(): void {
+export function cancelActiveSpeechSynthesis(force = false): void {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   try {
-    window.speechSynthesis.cancel();
+    const synth = window.speechSynthesis;
+    if (force || synth.speaking || synth.pending) {
+      synth.cancel();
+    }
   } catch {
     // Ignore browser speech cancel exceptions safely
   }
+}
+
+function getBrowserDefaultVoiceLang(): VoiceLang {
+  if (typeof navigator !== 'undefined') {
+    const browserLang =
+      navigator.language ||
+      (Array.isArray(navigator.languages) ? navigator.languages[0] : '');
+    if (browserLang) {
+      return normalizeVoiceLang(browserLang);
+    }
+  }
+  return DEFAULT_VOICE_SETTINGS.lang;
 }
 
 function loadInitialVoiceSettings(): PinkTikkyVoiceSettingsState {
@@ -480,12 +517,12 @@ function loadInitialVoiceSettings(): PinkTikkyVoiceSettingsState {
     try {
       const parsed = JSON.parse(raw) as Partial<PinkTikkyVoiceSettingsState>;
       return {
-        lang: normalizeVoiceLang(parsed.lang),
-        voiceGender: parsed.voiceGender === 'male' ? 'male' : 'female',
-        rate: clampSpeechRate(
+        lang: parsed.lang ? normalizeVoiceLang(parsed.lang) : getBrowserDefaultVoiceLang(),
+        voiceGender: 'female',
+        rate: clampFemaleSpeechRate(
           typeof parsed.rate === 'number' ? parsed.rate : DEFAULT_VOICE_SETTINGS.rate
         ),
-        pitch: clampSpeechPitch(
+        pitch: clampFemaleSpeechPitch(
           typeof parsed.pitch === 'number' ? parsed.pitch : DEFAULT_VOICE_SETTINGS.pitch
         ),
         isMuted: Boolean(parsed.isMuted),
@@ -496,11 +533,14 @@ function loadInitialVoiceSettings(): PinkTikkyVoiceSettingsState {
   }
 
   const storedAppLang = safeStorageGet(LEGACY_APP_LANG_STORAGE_KEY);
-  const initialLang: VoiceLang = storedAppLang ? normalizeVoiceLang(storedAppLang) : 'th-TH';
+  const initialLang: VoiceLang = storedAppLang
+    ? normalizeVoiceLang(storedAppLang)
+    : getBrowserDefaultVoiceLang();
 
   const initial: PinkTikkyVoiceSettingsState = {
     ...DEFAULT_VOICE_SETTINGS,
     lang: initialLang,
+    voiceGender: 'female',
   };
   safeStorageSet(VOICE_SETTINGS_STORAGE_KEY, JSON.stringify(initial));
   return initial;
@@ -552,14 +592,9 @@ class PinkTikkyVoiceSettingsManager {
     const prev = this.state;
     const next: PinkTikkyVoiceSettingsState = {
       lang: patch.lang !== undefined ? normalizeVoiceLang(patch.lang) : prev.lang,
-      voiceGender:
-        patch.voiceGender !== undefined
-          ? patch.voiceGender === 'male'
-            ? 'male'
-            : 'female'
-          : prev.voiceGender,
-      rate: patch.rate !== undefined ? clampSpeechRate(patch.rate) : prev.rate,
-      pitch: patch.pitch !== undefined ? clampSpeechPitch(patch.pitch) : prev.pitch,
+      voiceGender: 'female',
+      rate: patch.rate !== undefined ? clampFemaleSpeechRate(patch.rate) : prev.rate,
+      pitch: patch.pitch !== undefined ? clampFemaleSpeechPitch(patch.pitch) : prev.pitch,
       isMuted: patch.isMuted !== undefined ? Boolean(patch.isMuted) : prev.isMuted,
     };
 
@@ -593,8 +628,8 @@ class PinkTikkyVoiceSettingsManager {
     );
   }
 
-  public setVoiceGender(voiceGender: VoiceGender): PinkTikkyVoiceSettingsState {
-    return this.updateSettings({ voiceGender }, { cancelSpeech: true });
+  public setVoiceGender(_voiceGender: VoiceGender): PinkTikkyVoiceSettingsState {
+    return this.updateSettings({ voiceGender: 'female' }, { cancelSpeech: true });
   }
 
   public setRate(rate: number): PinkTikkyVoiceSettingsState {
@@ -663,6 +698,13 @@ function bindVoiceWarmup(): void {
   load();
   try {
     synth.addEventListener?.('voiceschanged', load);
+    const prevOnVoicesChanged = synth.onvoiceschanged;
+    synth.onvoiceschanged = (ev) => {
+      if (typeof prevOnVoicesChanged === 'function') {
+        prevOnVoicesChanged.call(synth, ev);
+      }
+      load();
+    };
   } catch {
     // Older WebViews
   }
@@ -696,22 +738,33 @@ export function unlockMobileSpeechAutoplay(): void {
 }
 
 /**
- * Reliable Async Voice Loading (Fast-Cached):
- * Returns immediately in 0 ms once voices are loaded, or awaits `voiceschanged`
- * with a fast 500 ms fallback cap so responses never feel sluggish.
+ * Reliable Async Voice Loading (awaits `onvoiceschanged` / `voiceschanged`):
+ * Ensures browser voices (especially neural/female voices for `targetLang`) finish loading
+ * before speaking so the browser never falls back to a default male voice.
  */
-export function waitForVoices(timeoutMs: number = 500): Promise<SpeechSynthesisVoice[]> {
+export function waitForVoices(
+  timeoutMs: number = 850,
+  targetLang?: VoiceLang
+): Promise<SpeechSynthesisVoice[]> {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     return Promise.resolve([]);
   }
 
   const synth = window.speechSynthesis;
+  const isReady = (list: SpeechSynthesisVoice[]): boolean => {
+    if (!list || list.length === 0) return false;
+    if (!targetLang) return true;
+    return hasVerifiedFemaleVoiceLoaded(list, targetLang);
+  };
+
   const initial = synth.getVoices();
   if (initial && initial.length > 0) {
     cachedLoadedVoices = initial;
-    return Promise.resolve(initial);
+    if (isReady(initial)) {
+      return Promise.resolve(initial);
+    }
   }
-  if (cachedLoadedVoices.length > 0) {
+  if (!targetLang && cachedLoadedVoices.length > 0) {
     return Promise.resolve(cachedLoadedVoices);
   }
 
@@ -719,6 +772,7 @@ export function waitForVoices(timeoutMs: number = 500): Promise<SpeechSynthesisV
     let settled = false;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+    const prevOnVoicesChanged = synth.onvoiceschanged;
 
     const cleanup = () => {
       if (pollTimer !== null) {
@@ -733,6 +787,13 @@ export function waitForVoices(timeoutMs: number = 500): Promise<SpeechSynthesisV
         synth.removeEventListener('voiceschanged', handleVoicesChanged);
       } catch {
         // Older WebViews only support onvoiceschanged
+      }
+      try {
+        if (synth.onvoiceschanged === onVoicesChangedBridge) {
+          synth.onvoiceschanged = prevOnVoicesChanged;
+        }
+      } catch {
+        // Ignore read-only handler quirks
       }
     };
 
@@ -749,37 +810,65 @@ export function waitForVoices(timeoutMs: number = 500): Promise<SpeechSynthesisV
     const handleVoicesChanged = () => {
       const loaded = synth.getVoices();
       if (loaded && loaded.length > 0) {
-        finish(loaded);
+        cachedLoadedVoices = loaded;
+        if (isReady(loaded)) {
+          finish(loaded);
+        }
       }
     };
 
+    const onVoicesChangedBridge = (ev: Event) => {
+      if (typeof prevOnVoicesChanged === 'function') {
+        prevOnVoicesChanged.call(synth, ev);
+      }
+      handleVoicesChanged();
+    };
+
     try {
-      synth.addEventListener('voiceschanged', handleVoicesChanged);
+      synth.addEventListener?.('voiceschanged', handleVoicesChanged);
     } catch {
-      const prevHandler = synth.onvoiceschanged;
-      synth.onvoiceschanged = (ev) => {
-        if (typeof prevHandler === 'function') {
-          prevHandler.call(synth, ev);
-        }
-        handleVoicesChanged();
-      };
+      // Handled via onvoiceschanged below
+    }
+    try {
+      synth.onvoiceschanged = onVoicesChangedBridge;
+    } catch {
+      // Handled via addEventListener / pollTimer
     }
 
     pollTimer = setInterval(() => {
       const loaded = synth.getVoices();
       if (loaded && loaded.length > 0) {
-        finish(loaded);
+        cachedLoadedVoices = loaded;
+        if (isReady(loaded)) {
+          finish(loaded);
+        }
       }
     }, 80);
 
     timeoutTimer = setTimeout(() => {
-      finish(synth.getVoices() || cachedLoadedVoices);
-    }, Math.max(180, timeoutMs));
+      const finalVoices = synth.getVoices();
+      finish(finalVoices && finalVoices.length > 0 ? finalVoices : cachedLoadedVoices);
+    }, Math.max(220, timeoutMs));
   });
 }
 
 const GLOBAL_MALE_VOICE_RE =
-  /(niwat|narong|somchai|somsak|sarawut|anirut|chatchai|kittisak|th-th-x-mol|\bmale\b|\bman\b|\bboy\b|\bguy\b|david|mark|daniel|alex|george|fred|james|richard|christopher|eric|ryan|roger|steffan|andrew|brian|aaron|albert|arthur|gordon|oliver|rishi|reed|eddy|grandpa|junior|ralph|bruce|otoya|ichiro|keita|daichi|naoki|injoon|hyunsu|yunxi|yunjian|yunyang|kangkang|danny|pablo|alvaro|jorge|diego|raul|thomas|henri|paul|nicolas|stefan|conrad|killian|markus|namminh|ardi|andika|antonio|fabio|cosimo|luca|sean|ravi|dmitry|pavel|hamed|prabhat|madhur|hemant)/i;
+  /(pattara|niwat|narong|somchai|somsak|sarawut|anirut|chatchai|kittisak|nattapong|sittichai|suriya|preecha|th-th-x-mol|google uk english male|microsoft .* male|david|mark|daniel|alex|george|fred|james|richard|christopher|eric|ryan|roger|steffan|andrew|brian|aaron|albert|arthur|gordon|oliver|rishi|reed|eddy|grandpa|junior|ralph|bruce|otoya|ichiro|keita|daichi|naoki|injoon|hyunsu|yunxi|yunjian|yunyang|kangkang|danny|pablo|alvaro|jorge|diego|raul|thomas|henri|paul|nicolas|stefan|conrad|killian|markus|namminh|ardi|andika|antonio|fabio|cosimo|luca|sean|ravi|dmitry|pavel|hamed|prabhat|madhur|hemant)/i;
+
+const EXPLICIT_FEMALE_TAG_RE = /(?:^|[^a-z])(female|woman|girl|หญิง|女|여)(?:[^a-z]|$)/i;
+const EXPLICIT_MALE_TAG_RE = /(?:^|[^a-z])(male|man|boy|guy|ผู้ชาย|男|남)(?:[^a-z]|$)/i;
+
+/**
+ * Checks BOTH voice.name and voice.voiceURI so Android "#male_3-local" and Windows "Microsoft Pattara"
+ * are permanently blocked while explicitly female voices like "#female_1-local" are allowed.
+ */
+export function isMaleSpeechVoice(voice: SpeechSynthesisVoice): boolean {
+  const combined = `${voice.name || ''} ${voice.voiceURI || ''}`.trim();
+  if (!combined) return false;
+  if (EXPLICIT_FEMALE_TAG_RE.test(combined)) return false;
+  if (EXPLICIT_MALE_TAG_RE.test(combined)) return true;
+  return GLOBAL_MALE_VOICE_RE.test(combined);
+}
 
 const LANGUAGE_NAME_HINTS: Record<string, RegExp> = {
   th: /(thai|ไทย)/i,
@@ -803,11 +892,10 @@ const FEMALE_PRIORITY_BY_PREFIX: Record<string, ReadonlyArray<RegExp>> = {
   th: [
     /premwadee/i,
     /achara/i,
-    /kanya/i,
     /google\s*(ภาษาไทย|thai)/i,
-    /pattara/i,
+    /kanya/i,
     /narisa/i,
-    /(female|หญิง)/i,
+    /(?:^|[^a-z])(female|หญิง)(?:[^a-z]|$)/i,
     /(natural|neural|online)/i,
   ],
   en: [
@@ -904,7 +992,7 @@ const DEFAULT_FEMALE_PATTERNS: ReadonlyArray<RegExp> = [
 export function selectBestVoice(
   voices: SpeechSynthesisVoice[],
   lang: VoiceLang,
-  gender: VoiceGender = 'female'
+  _gender: VoiceGender = 'female'
 ): SpeechSynthesisVoice | null {
   if (!voices || voices.length === 0) return null;
 
@@ -925,19 +1013,9 @@ export function selectBestVoice(
     (v) => (v.lang || '').toLowerCase().replace(/_/g, '-') === normalizedLang
   );
 
-  if (gender === 'male') {
-    const maleSearchPools =
-      exactRegionVoices.length > 0 ? [exactRegionVoices, langVoices] : [langVoices];
-    for (const pool of maleSearchPools) {
-      const maleMatch = pool.find((v) => GLOBAL_MALE_VOICE_RE.test(v.name));
-      if (maleMatch) return maleMatch;
-    }
-    return exactRegionVoices[0] || langVoices[0];
-  }
-
-  // Female Voice Priority: strictly exclude ALL known male voices (never fall back to a male voice)
-  const exactFemalePool = exactRegionVoices.filter((v) => !GLOBAL_MALE_VOICE_RE.test(v.name));
-  const allFemalePool = langVoices.filter((v) => !GLOBAL_MALE_VOICE_RE.test(v.name));
+  // Strict Female Voice Only: permanently exclude ALL known male voices (including Pattara & #male_X voiceURIs)
+  const exactFemalePool = exactRegionVoices.filter((v) => !isMaleSpeechVoice(v));
+  const allFemalePool = langVoices.filter((v) => !isMaleSpeechVoice(v));
   const searchPools: SpeechSynthesisVoice[][] = [];
   if (exactFemalePool.length > 0) searchPools.push(exactFemalePool);
   if (allFemalePool.length > 0) searchPools.push(allFemalePool);
@@ -947,7 +1025,7 @@ export function selectBestVoice(
 
   for (const pool of searchPools) {
     for (const pattern of priorityPatterns) {
-      const match = pool.find((v) => pattern.test(v.name));
+      const match = pool.find((v) => pattern.test(`${v.name || ''} ${v.voiceURI || ''}`));
       if (match) return match;
     }
   }
@@ -957,8 +1035,8 @@ export function selectBestVoice(
 
 /**
  * Checks whether the currently loaded voice list already contains a verified female voice
- * for the requested language (so we don't accidentally speak early with a partial local list
- * before neural female voices like Premwadee / Kanya / Google ภาษาไทย finish loading).
+ * for the requested language (so we wait for onvoiceschanged before speaking if only male
+ * local voices like Microsoft Pattara have hydrated so far).
  */
 export function hasVerifiedFemaleVoiceLoaded(
   voices: SpeechSynthesisVoice[],
@@ -966,10 +1044,11 @@ export function hasVerifiedFemaleVoiceLoaded(
 ): boolean {
   if (!voices || voices.length === 0) return false;
   const best = selectBestVoice(voices, lang, 'female');
-  if (!best) return false;
+  if (!best || isMaleSpeechVoice(best)) return false;
   const prefix = getLangPrefix(lang);
   const patterns = FEMALE_PRIORITY_BY_PREFIX[prefix] || DEFAULT_FEMALE_PATTERNS;
-  return patterns.some((re) => re.test(best.name));
+  const combined = `${best.name || ''} ${best.voiceURI || ''}`;
+  return patterns.some((re) => re.test(combined));
 }
 
 /**
@@ -1001,17 +1080,17 @@ export async function speakWithPinkTikkyVoice(
 
   const targetLang = options?.langOverride
     ? normalizeVoiceLang(options.langOverride)
-    : settings.lang;
+    : settings.lang || getBrowserDefaultVoiceLang();
   const synth = window.speechSynthesis;
   const syncVoices = synth.getVoices();
   const useSyncDirectly =
     syncVoices &&
     syncVoices.length > 0 &&
-    (settings.voiceGender === 'male' || hasVerifiedFemaleVoiceLoaded(syncVoices, targetLang));
-  const voices = useSyncDirectly ? syncVoices : await waitForVoices();
-  const chosenVoice = selectBestVoice(voices, targetLang, settings.voiceGender);
+    hasVerifiedFemaleVoiceLoaded(syncVoices, targetLang);
+  const voices = useSyncDirectly ? syncVoices : await waitForVoices(2200, targetLang);
+  const chosenVoice = selectBestVoice(voices, targetLang, 'female');
 
-  // Flush any stale queued speech immediately before speaking & resume if paused on mobile
+  // Interrupt only when changing from an active/pending sentence so idle mobile TTS never stalls
   cancelActiveSpeechSynthesis();
   if (synth.paused) {
     synth.resume();
@@ -1022,8 +1101,8 @@ export async function speakWithPinkTikkyVoice(
   if (chosenVoice) {
     utterance.voice = chosenVoice;
   }
-  utterance.rate = clampSpeechRate(settings.rate);
-  utterance.pitch = clampSpeechPitch(settings.pitch);
+  utterance.rate = clampFemaleSpeechRate(settings.rate);
+  utterance.pitch = clampFemaleSpeechPitch(settings.pitch);
 
   utterance.onstart = () => {
     options?.onStart?.();

@@ -19,6 +19,9 @@ import PopStudioUltraEngine from '../PopStudioUltraEngine';
 import PopStudioEditor from '../PopStudioEditor';
 import { PopChatMeetHub } from '../popchat/PopChatMeetHub';
 import { PopLiveArena } from '../live/PopLiveArena';
+import { useAccountSync } from '../../context/AccountSyncContext';
+import { getStoredPiSession } from '../../utils/piIntegration';
+import { openLoginModal } from '../EntryChoiceModal';
 
 interface SubSectionViewProps {
   activePillar: EcosystemPillarId;
@@ -64,10 +67,25 @@ export const SubSectionView: React.FC<SubSectionViewProps> = ({
   onBackToHome,
 }) => {
   const { t } = useAppLanguage();
+  const { isCloudSynced } = useAccountSync();
   const [beautyEngineOpen, setBeautyEngineOpen] = useState(false);
+  const [tradeActionNotice, setTradeActionNotice] = useState<string | null>(null);
   const [studioTab, setStudioTab] = useState<'editor' | 'ultra' | 'poplive'>(
     toolContext === 'live' ? 'poplive' : 'editor'
   );
+
+  const isSignedInForAction = () => {
+    const pi = getStoredPiSession();
+    return Boolean(isCloudSynced || (pi?.verified && !pi.isFallback));
+  };
+
+  const handleTradeAction = (actionLabel: string) => {
+    if (!isSignedInForAction()) {
+      openLoginModal(`กรุณาเข้าสู่ระบบด้วย Pi Network หรือบัญชี Google เพื่อ${actionLabel}`);
+      return;
+    }
+    setTradeActionNotice(`ยืนยันสิทธิ์บัญชีเรียบร้อยแล้ว — พร้อม${actionLabel}บน UniSociety Modern Trade Hub`);
+  };
 
   // Other Ecosystem Pillar shell view (Pi Modern Trade Hub, PiLogis Hub, Pi Pro & Asset Services)
   if (activePillar !== 'popsocial') {
@@ -87,6 +105,32 @@ export const SubSectionView: React.FC<SubSectionViewProps> = ({
         <p className="text-sm sm:text-base text-[#E2EFE8]/90 mt-4 max-w-xl mx-auto leading-relaxed">
           {localized?.description ?? pillar?.description}
         </p>
+
+        {activePillar === 'modern-trade' && (
+          <div className="mt-6 space-y-3">
+            <div className="flex flex-wrap justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => handleTradeAction('สั่งซื้อสินค้า')}
+                className="min-h-[46px] px-5 py-2.5 rounded-2xl bg-[#FDF2F4] hover:bg-white text-[#1B4332] border-2 border-[#D4AF37] text-sm font-extrabold cursor-pointer transition-colors"
+              >
+                🛍️ สั่งซื้อสินค้า
+              </button>
+              <button
+                type="button"
+                onClick={() => handleTradeAction('ลงขายสินค้า')}
+                className="min-h-[46px] px-5 py-2.5 rounded-2xl bg-[#0F3124] hover:bg-[#163F2F] text-[#F7E3A3] border-2 border-[#D4AF37]/80 text-sm font-extrabold cursor-pointer transition-colors"
+              >
+                🏪 ลงขายสินค้า
+              </button>
+            </div>
+            {tradeActionNotice && (
+              <p className="text-xs font-bold text-[#F7E3A3] bg-white/10 border border-[#D4AF37]/50 rounded-xl px-4 py-2 inline-block">
+                ✓ {tradeActionNotice}
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="mt-7 flex flex-wrap justify-center gap-3">
           <button

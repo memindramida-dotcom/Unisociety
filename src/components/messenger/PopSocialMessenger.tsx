@@ -872,24 +872,10 @@ export const PopSocialMessenger: React.FC<PopSocialMessengerProps> = ({
 
     let cancelled = false;
     const startCallMedia = async () => {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
-      try {
-        const constraints = getAdaptiveRealTimeConstraints(
-          activeCall.type === 'video' ? 'video-call' : 'call'
-        );
-        const stream = await navigator.mediaDevices.getUserMedia(constraints);
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        callLocalStreamRef.current = stream;
-        setCallLocalStream(stream);
-        messengerWsRef.current?.setLocalStream(stream);
-        messengerWsRef.current?.sendCallRequest(activeCall.type);
-        void messengerWsRef.current?.connectToAllPeers();
-      } catch {
-        // Fallback gracefully if device denies camera/mic
-      }
+      // Camera & getUserMedia disabled for Zero-PII privacy — stay in signaling/avatar call mode
+      if (cancelled) return;
+      messengerWsRef.current?.sendCallRequest(activeCall.type);
+      void messengerWsRef.current?.connectToAllPeers();
     };
     void startCallMedia();
 
