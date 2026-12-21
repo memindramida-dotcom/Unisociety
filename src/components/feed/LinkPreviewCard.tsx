@@ -10,6 +10,7 @@ import {
   resolveClientMediaEmbed,
 } from '../../utils/linkPreview';
 import { useAppLanguage } from '../../context/AppLanguageContext';
+import { extractYouTubeVideoId } from './storiesAndClipsData';
 import {
   claimGlobalMediaFocus,
   registerGlobalMediaController,
@@ -36,6 +37,7 @@ export const LinkPreviewCard: React.FC<LinkPreviewCardProps> = ({
   const instanceUid = useId();
   const [imageFailed, setImageFailed] = useState(false);
   const [faviconFailed, setFaviconFailed] = useState(false);
+  const [iframeActivated, setIframeActivated] = useState(false);
 
   const embedContainerRef = useRef<HTMLDivElement | null>(null);
   const youtubeIframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -53,13 +55,38 @@ export const LinkPreviewCard: React.FC<LinkPreviewCardProps> = ({
     return isYouTubeEmbed ? ensureYouTubeEmbedJsApi(preview.embedUrl) : preview.embedUrl;
   }, [isYouTubeEmbed, preview.embedUrl]);
 
+  const activeYouTubeSrc = useMemo(() => {
+    if (!isYouTubeEmbed || !normalizedEmbedUrl) return normalizedEmbedUrl;
+    try {
+      const parsed = new URL(normalizedEmbedUrl);
+      parsed.searchParams.set('autoplay', '1');
+      return parsed.toString();
+    } catch {
+      return normalizedEmbedUrl;
+    }
+  }, [isYouTubeEmbed, normalizedEmbedUrl]);
+
+  const youtubeVideoId = useMemo(() => {
+    if (!isYouTubeEmbed) return null;
+    return (
+      extractYouTubeVideoId(preview.embedUrl) ||
+      extractYouTubeVideoId(preview.url)
+    );
+  }, [isYouTubeEmbed, preview.embedUrl, preview.url]);
+
+  const youtubeThumbnailUrl = useMemo(() => {
+    if (!isYouTubeEmbed) return undefined;
+    if (preview.imageUrl && isSafeHttpUrl(preview.imageUrl)) return preview.imageUrl;
+    return youtubeVideoId ? `https://i.ytimg.com/vi/${youtubeVideoId}/hqdefault.jpg` : undefined;
+  }, [isYouTubeEmbed, preview.imageUrl, youtubeVideoId]);
+
   const youtubeTargetOrigin = useMemo(() => {
-    if (!normalizedEmbedUrl || !isYouTubeEmbed) return 'https://www.youtube.com';
+    if (!normalizedEmbedUrl || !isYouTubeEmbed) return 'https://www.youtube-nocookie.com';
     try {
       const origin = new URL(normalizedEmbedUrl).origin;
-      return YOUTUBE_MESSAGE_ORIGINS.has(origin) ? origin : 'https://www.youtube.com';
+      return YOUTUBE_MESSAGE_ORIGINS.has(origin) ? origin : 'https://www.youtube-nocookie.com';
     } catch {
-      return 'https://www.youtube.com';
+      return 'https://www.youtube-nocookie.com';
     }
   }, [isYouTubeEmbed, normalizedEmbedUrl]);
 
@@ -103,7 +130,8 @@ export const LinkPreviewCard: React.FC<LinkPreviewCardProps> = ({
   useEffect(() => {
     setImageFailed(false);
     setFaviconFailed(false);
-  }, [preview.url, preview.imageUrl, preview.faviconUrl]);
+    setIframeActivated(false);
+  }, [preview.url, preview.embedUrl, preview.imageUrl, preview.faviconUrl]);
 
   // 1. YouTube Embed Lifecycle:
   //    - Register with Global Single-Audio Manager (so any other post/PopClip/route switch pauses this iframe)
@@ -296,18 +324,47 @@ export const LinkPreviewCard: React.FC<LinkPreviewCardProps> = ({
                   : 'aspect-video'
             }`}
           >
-            <iframe
-              ref={isYouTubeEmbed ? youtubeIframeRef : undefined}
-              src={normalizedEmbedUrl}
-              title={preview.title || preview.provider || 'Embedded Media'}
-              className="w-full h-full border-0 block"
-              loading="lazy"
-              onLoad={isYouTubeEmbed ? sendYouTubeListeningHandshake : undefined}
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-              allowFullScreen
-              sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
-              referrerPolicy="strict-origin-when-cross-origin"
-            />
+            {isYouTubeEmbed && !iframeActivated ? (
+              <button
+                type="button"
+                onClick={() => {
+                  claimGlobalMediaFocus(ytMediaId);
+                  setIframeActivated(true);
+                }}
+                aria-label={`เล่นวิดีโอ ${preview.title || 'YouTube'}`}
+                className="group relative w-full h-full block bg-black cursor-pointer overflow-hidden"
+              >
+                {youtubeThumbnailUrl && !imageFailed ? (
+                  <img
+                    src={youtubeThumbnailUrl}
+                    alt={preview.title || 'YouTube Video'}
+                    loading="lazy"
+                    onError={() => setImageFailed(true)}
+                    className="w-full h-full object-cover block transition-transform duration-300 group-hover:scale-[1.03]"
+                  />
+                ) : (
+                  <div className="w-full h-full bg-gradient-to-br from-[#143728] to-[#0B1F16]" />
+                )}
+                <div className="absolute inset-0 bg-black/25 group-hover:bg-black/35 transition-colors flex items-center justify-center">
+                  <span className="w-16 h-11 rounded-2xl bg-[#1B4332]/90 group-hover:bg-[#1B4332] border border-[#D4AF37]/80 text-[#F5DC8E] flex items-center justify-center shadow-lg transition-transform duration-200 group-hover:scale-105">
+                    <Play className="w-6 h-6 fill-current ml-0.5" />
+                  </span>
+                </div>
+              </button>
+            ) : (
+              <iframe
+                ref={isYouTubeEmbed ? youtubeIframeRef : undefined}
+                src={isYouTubeEmbed ? activeYouTubeSrc : normalizedEmbedUrl}
+                title={preview.title || preview.provider || 'Embedded Media'}
+                className="w-full h-full border-0 block"
+                loading="lazy"
+                onLoad={isYouTubeEmbed ? sendYouTubeListeningHandshake : undefined}
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                allowFullScreen
+                sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
+                referrerPolicy="strict-origin-when-cross-origin"
+              />
+            )}
           </div>
         )}
 

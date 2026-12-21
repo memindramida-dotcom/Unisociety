@@ -61,6 +61,70 @@ const writeSessionCache = (key: string, value: YouTubeResolutionResult): void =>
   }
 };
 
+/**
+ * Verified embeddable YouTube Video IDs (confirmed via YouTube oEmbed API).
+ * Ensures instant in-app <iframe> playback even when deployed on static/edge hosts
+ * without the Express `/api/youtube-resolve` route.
+ */
+const VERIFIED_YOUTUBE_TRACKS: ReadonlyArray<{
+  match: (title: string, artist: string) => boolean;
+  videoId: string;
+  resolvedTitle: string;
+  resolvedAuthor: string;
+}> = [
+  {
+    match: (title, artist) =>
+      title.includes('หนาว') && /(gluay|gluy|กล้วย)/i.test(`${title} ${artist}`),
+    videoId: '3haGqvydrlk',
+    resolvedTitle: 'หนาว',
+    resolvedAuthor: 'Gluy Stamp - Topic',
+  },
+  {
+    match: (title, artist) =>
+      title.includes('meditation in asia') || artist.includes('mazelo nostra'),
+    videoId: 'L52T5mDY29M',
+    resolvedTitle: 'Meditation in Asia',
+    resolvedAuthor: 'Mazelo Nostra - Topic',
+  },
+  {
+    match: (title, artist) =>
+      title.includes('lucky acoustic') || artist.includes('jesse keller'),
+    videoId: 'DUMwoV1_P3c',
+    resolvedTitle: 'Lucky Acoustic (Acoustic)',
+    resolvedAuthor: 'Jesse Keller - Topic',
+  },
+  {
+    match: (title, artist) =>
+      title.includes('soft orange glow') && artist.includes('josh woodward'),
+    videoId: 'NHMHbarv5UY',
+    resolvedTitle: 'Josh Woodward: "Soft Orange Glow" (Acoustic Performance)',
+    resolvedAuthor: 'Josh Woodward',
+  },
+  {
+    match: (title, artist) =>
+      title.includes('barcelona') && artist.includes('bane djakovic'),
+    videoId: 'aplokJCZMic',
+    resolvedTitle: 'Bane Djakovic - Travel memoires - Barcelona (acoustic)',
+    resolvedAuthor: 'Bane Djakovic',
+  },
+  {
+    match: (title, artist) =>
+      title.includes('all my life') && artist.includes('hasenchat'),
+    videoId: 'uxFP6FPynKk',
+    resolvedTitle: 'HasenChat Music All my Life',
+    resolvedAuthor: 'HasenChat',
+  },
+];
+
+const findVerifiedYouTubeEntry = (
+  track: Pick<StoryMusicTrack, 'title' | 'artist'>
+) => {
+  const title = (track.title || '').trim().toLowerCase();
+  const artist = (track.artist || '').trim().toLowerCase();
+  if (!title && !artist) return null;
+  return VERIFIED_YOUTUBE_TRACKS.find((entry) => entry.match(title, artist)) ?? null;
+};
+
 export const buildYouTubeEmbedUrl = (videoId: string): string => {
   const safeId = extractYouTubeVideoId(videoId);
   if (!safeId) return '';
@@ -74,14 +138,20 @@ export const buildYouTubeEmbedUrl = (videoId: string): string => {
   if (typeof window !== 'undefined' && window.location?.origin) {
     params.set('origin', window.location.origin);
   }
-  return `https://www.youtube.com/embed/${safeId}?${params.toString()}`;
+  return `https://www.youtube-nocookie.com/embed/${safeId}?${params.toString()}`;
 };
+
+export const toYouTubeEmbedUrl = (rawUrlOrId?: string | null): string =>
+  buildYouTubeEmbedUrl(rawUrlOrId || '');
 
 export const getCachedYouTubeVideoId = (
   track: Pick<StoryMusicTrack, 'title' | 'artist' | 'youtubeUrl' | 'youtubeVideoId' | 'licenseUrl'>
 ): string | null => {
   const direct = resolveMusicYouTubeUrl(track);
   if (direct.videoId) return direct.videoId;
+
+  const verified = findVerifiedYouTubeEntry(track);
+  if (verified?.videoId) return verified.videoId;
 
   const key = buildTrackCacheKey(track);
   if (!key || key === '::') return null;
@@ -115,6 +185,24 @@ export const resolveTrackYouTubeVideoId = async (
       embedUrl: buildYouTubeEmbedUrl(direct.videoId),
       resolvedThumbnailUrl: `https://i.ytimg.com/vi/${direct.videoId}/hqdefault.jpg`,
     };
+  }
+
+  const verified = findVerifiedYouTubeEntry(track);
+  if (verified?.videoId) {
+    const verifiedResult: YouTubeResolutionResult = {
+      videoId: verified.videoId,
+      watchUrl: `https://www.youtube.com/watch?v=${verified.videoId}`,
+      embedUrl: buildYouTubeEmbedUrl(verified.videoId),
+      resolvedTitle: verified.resolvedTitle,
+      resolvedAuthor: verified.resolvedAuthor,
+      resolvedThumbnailUrl: `https://i.ytimg.com/vi/${verified.videoId}/hqdefault.jpg`,
+    };
+    const verifiedKey = buildTrackCacheKey(track);
+    if (verifiedKey && verifiedKey !== '::') {
+      memoryCache.set(verifiedKey, verifiedResult);
+      writeSessionCache(verifiedKey, verifiedResult);
+    }
+    return verifiedResult;
   }
 
   const key = buildTrackCacheKey(track);

@@ -1,0 +1,22 @@
+# Cloudflare Workers Static Assets configuration for UniSociety
+# Repo: https://github.com/memindramida-dotcom/Unisociety (branch: main)
+# Production: https://unisociety.memindramida.workers.dev
+
+name = "unisociety"
+compatibility_date = "2026-04-01"
+
+[assets]
+directory = "./dist"
+not_found_handling = "single-page-application"
+
+# Note: public/_headers is copied to dist/_headers automatically by `vite build`:
+# - /assets/*       -> public, max-age=31536000, immutable (aligned with Cache-First in public/sw.js)
+# - /, /index.html  -> no-cache, must-revalidate
+# - /sw.js          -> no-cache, no-store, must-revalidate
+# - Security & Permissions-Policy headers (keeps camera/mic=(self) for On-Demand livestreaming)
+
+# Future API & Realtime Worker entry (uncomment once Worker routes for /api/* & /ws/realtime exist):
+# main = "worker/index.ts"
+# [assets]
+# binding = "ASSETS"
+# run_worker_first = ["/api/*", "/ws/*"]

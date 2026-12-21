@@ -27,12 +27,14 @@ import { FeedPersonAvatar } from './FeedArtwork';
 import { VerticalSceneArtwork } from './StoriesClipsArtwork';
 import {
   STORY_MUSIC_CATALOG,
+  extractYouTubeVideoId,
   formatThaiCompactCount,
   isInternalLibraryMusicTrack,
   parseDurationLabelToSec,
   type FeedPopClipItem,
   type StoryMusicTrack,
 } from './storiesAndClipsData';
+import { getCachedYouTubeVideoId } from '../../utils/youtubeResolver';
 import { formatThaiRelativeTime } from '../../utils/relativeTime';
 import {
   applyMobileInlineVideoAttributes,
@@ -111,9 +113,18 @@ const resolvePopClipMusicTrack = (clip: FeedPopClipItem): StoryMusicTrack | null
 
   const cleaned = rawLabel.replace(/^(เสียงเพลง|เพลง|music)\s*[:·•-]\s*/i, '').trim();
   if (!cleaned) return null;
-  const parts = cleaned.split(/\s*(?:—|–|-|·|•|\bby\b)\s*/i).filter(Boolean);
-  const title = parts[0] || cleaned;
+  const embeddedUrlMatch = cleaned.match(
+    /(?:https?:\/\/)?(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)\/\S+/i
+  );
+  const directVideoId = embeddedUrlMatch ? extractYouTubeVideoId(embeddedUrlMatch[0]) : null;
+  const labelWithoutUrl = embeddedUrlMatch
+    ? cleaned.replace(embeddedUrlMatch[0], '').trim()
+    : cleaned;
+  const parts = labelWithoutUrl.split(/\s*(?:—|–|-|·|•|\bby\b)\s*/i).filter(Boolean);
+  const title = parts[0] || labelWithoutUrl || 'YouTube Music';
   const artist = parts[1] || clip.authorName || 'PopSocial Music';
+  const resolvedVideoId =
+    directVideoId || getCachedYouTubeVideoId({ title, artist });
   return {
     id: `popclip-track-${clip.id}`,
     title,
@@ -121,6 +132,10 @@ const resolvePopClipMusicTrack = (clip: FeedPopClipItem): StoryMusicTrack | null
     mood: 'PopClips',
     durationLabel: clip.durationLabel || '1:00',
     audioUrl: '',
+    youtubeVideoId: resolvedVideoId || undefined,
+    youtubeUrl: resolvedVideoId
+      ? `https://www.youtube.com/watch?v=${resolvedVideoId}`
+      : undefined,
     licenseType: 'commercial-preview',
     licenseLabel: 'PopClips Audio',
     previewFreqHz: 261.63,

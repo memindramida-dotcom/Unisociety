@@ -77,6 +77,8 @@ const YOUTUBE_ALLOWED_HOSTS = new Set([
   'www.youtube.com',
   'm.youtube.com',
   'music.youtube.com',
+  'youtube-nocookie.com',
+  'www.youtube-nocookie.com',
   'youtu.be',
 ]);
 
@@ -84,8 +86,8 @@ const YOUTUBE_VIDEO_ID_PATTERN = /^[a-zA-Z0-9_-]{11}$/;
 
 /**
  * Extracts a validated 11-character YouTube Video ID from a raw ID or any standard YouTube URL
- * (`watch?v=`, `youtu.be/`, `shorts/`, `embed/`, `live/`, `music.youtube.com`).
- * Returns `null` for search URLs (`youtube.com/results?search_query=...`) or invalid inputs.
+ * (`watch?v=`, `youtu.be/`, `shorts/`, `embed/`, `live/`, `music.youtube.com`, `youtube-nocookie.com`).
+ * Supports URLs with or without protocol. Returns `null` for search URLs or invalid inputs.
  */
 export const extractYouTubeVideoId = (raw?: string | null): string | null => {
   if (typeof raw !== 'string') return null;
@@ -95,7 +97,11 @@ export const extractYouTubeVideoId = (raw?: string | null): string | null => {
     return trimmed;
   }
   try {
-    const parsed = new URL(trimmed);
+    const normalizedInput =
+      /^(www\.|m\.|music\.)?(youtube\.com|youtube-nocookie\.com|youtu\.be)\//i.test(trimmed)
+        ? `https://${trimmed}`
+        : trimmed;
+    const parsed = new URL(normalizedInput);
     const host = parsed.hostname.toLowerCase();
     if (
       (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
@@ -410,6 +416,8 @@ export const STORY_MUSIC_CATALOG: StoryMusicTrack[] = [
     provider: 'Jamendo',
     attribution: '"Meditation in Asia" by Mazelo Nostra (CC BY-SA 3.0)',
     audioUrl: 'https://prod-1.storage.jamendo.com/?trackid=1740775&format=mp32',
+    youtubeVideoId: 'L52T5mDY29M',
+    youtubeUrl: 'https://www.youtube.com/watch?v=L52T5mDY29M',
     previewFreqHz: 293.66,
     melodyRatios: [1, 1.125, 1.333, 1.5, 1.667, 1.5, 1.333, 1],
   },
@@ -428,6 +436,8 @@ export const STORY_MUSIC_CATALOG: StoryMusicTrack[] = [
     provider: 'Jamendo',
     attribution: '"Lucky Acoustic" by Jesse Keller (CC BY 3.0)',
     audioUrl: 'https://prod-1.storage.jamendo.com/?trackid=1540859&format=mp32',
+    youtubeVideoId: 'DUMwoV1_P3c',
+    youtubeUrl: 'https://www.youtube.com/watch?v=DUMwoV1_P3c',
     previewFreqHz: 329.63,
     melodyRatios: [1, 1.25, 1.5, 1.875, 1.5, 1.25, 1.333, 1.5],
   },
@@ -482,6 +492,8 @@ export const STORY_MUSIC_CATALOG: StoryMusicTrack[] = [
     provider: 'Jamendo',
     attribution: '"Soft Orange Glow" by Josh Woodward (CC BY 3.0)',
     audioUrl: 'https://prod-1.storage.jamendo.com/?trackid=215756&format=mp32',
+    youtubeVideoId: 'NHMHbarv5UY',
+    youtubeUrl: 'https://www.youtube.com/watch?v=NHMHbarv5UY',
     previewFreqHz: 392.0,
     melodyRatios: [1, 1.125, 1.25, 1.5, 1.667, 1.5, 1.25, 1],
   },
@@ -536,6 +548,8 @@ export const STORY_MUSIC_CATALOG: StoryMusicTrack[] = [
     provider: 'Jamendo',
     attribution: '"BARCELONA (acoustic)" by Bane Djakovic (CC BY 3.0)',
     audioUrl: 'https://prod-1.storage.jamendo.com/?trackid=994896&format=mp32',
+    youtubeVideoId: 'aplokJCZMic',
+    youtubeUrl: 'https://www.youtube.com/watch?v=aplokJCZMic',
     previewFreqHz: 349.23,
     melodyRatios: [1, 1.125, 1.333, 1.5, 1.333, 1.25, 1.125, 1],
   },
@@ -590,6 +604,8 @@ export const STORY_MUSIC_CATALOG: StoryMusicTrack[] = [
     provider: 'Jamendo',
     attribution: '"All My Life (Pop Mix)" by Hasenchat (CC BY-SA 3.0)',
     audioUrl: 'https://prod-1.storage.jamendo.com/?trackid=1270845&format=mp32',
+    youtubeVideoId: 'uxFP6FPynKk',
+    youtubeUrl: 'https://www.youtube.com/watch?v=uxFP6FPynKk',
     previewFreqHz: 440.0,
     melodyRatios: [1, 1.25, 1.5, 2, 1.5, 1.25, 1.125, 1.5],
   },

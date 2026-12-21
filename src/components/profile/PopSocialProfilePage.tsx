@@ -31,6 +31,7 @@ import {
   Pin,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Send,
   Share2,
@@ -58,6 +59,8 @@ import type { PopSocialRouteId, UserIdentity } from '../../types/popsocial';
 import { FeedPersonAvatar, FeedPostSceneArtwork } from '../feed/FeedArtwork';
 import { FeedMediaGallery } from '../feed/FeedMediaGallery';
 import { AutoPostLinkPreview } from '../feed/LinkPreviewCard';
+import { SectionErrorBoundary } from '../common/SectionErrorBoundary';
+import { copyTextWithFallback } from '../../utils/clipboard';
 import { ReactionSummaryPill, ReactionTriggerButton } from '../feed/AnimatedReactionBar';
 import { PostOptionsModal, type PostEditUpdates } from '../feed/PostOptionsModal';
 import { FeedCommentSection, countAllComments } from '../feed/FeedCommentSection';
@@ -101,11 +104,22 @@ import {
 } from '../../utils/piIntegration';
 import { useAiFeaturesEnabled } from '../../utils/aiPreferenceStore';
 import { openLoginModal } from '../EntryChoiceModal';
+import { auth } from '../../firebase';
 import {
   createSupabasePost,
+  fetchSupabaseFriendships,
+  fetchSupabasePosts,
+  fetchSupabaseProfilesByIds,
+  getAcceptedFriendIdsFromRows,
+  isRealAccountUid,
   isSupabaseConfigured,
   requestSupabaseFriendship,
+  sanitizeMediaUrls,
+  searchSupabaseProfiles,
+  updateSupabaseFriendshipStatus,
   upsertSupabaseProfile,
+  type SupabaseFriendshipRecord,
+  type SupabaseProfileRecord,
 } from '../../lib/supabaseClient';
 import { savePermanentVerifiedAccount } from '../../utils/mobileVerifyClient';
 
@@ -213,6 +227,17 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
   const [friendStatuses, setFriendStatuses] = useState<Record<string, FriendRelationStatus>>(() =>
     loadFriendStatuses(currentUserId)
   );
+  const [followedCreators, setFollowedCreators] = useState<Record<string, boolean>>(() => {
+    if (typeof window === 'undefined') return {};
+    try {
+      const raw = window.localStorage.getItem(`unisociety_followed_creators_v1:${currentUserId}`);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as unknown;
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
   const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [beautyIdModalOpen, setBeautyIdModalOpen] = useState(false);
   const [inlineBioEditing, setInlineBioEditing] = useState(false);
@@ -283,6 +308,26 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     isCloudSynced || (piSession?.verified && !piSession.isFallback)
   );
 
+  const resolvedAccountUid = useMemo(() => {
+    if (piSession?.verified && !piSession.isFallback && isRealAccountUid(piSession.uid)) {
+      return piSession.uid;
+    }
+    if (auth.currentUser?.uid && isRealAccountUid(auth.currentUser.uid)) {
+      return auth.currentUser.uid;
+    }
+    return currentUserId;
+  }, [piSession, currentUserId, isCloudSynced]);
+
+  // Supabase Cross-Device Friends Search & Requests (strictly skipped for Guest users)
+  const [sbSearchQuery, setSbSearchQuery] = useState('');
+  const [sbSearchResults, setSbSearchResults] = useState<SupabaseProfileRecord[]>([]);
+  const [sbSearchLoading, setSbSearchLoading] = useState(false);
+  const [sbSearchDone, setSbSearchDone] = useState(false);
+  const [sbFriendships, setSbFriendships] = useState<SupabaseFriendshipRecord[]>([]);
+  const [sbProfilesById, setSbProfilesById] = useState<Record<string, SupabaseProfileRecord>>({});
+  const [sbFriendBusyId, setSbFriendBusyId] = useState<string | null>(null);
+  const [sbPostsSyncing, setSbPostsSyncing] = useState(false);
+
   useEffect(() => {
     initPiSDK(true);
     const unsubscribe = subscribePiSession((nextSession) => {
@@ -290,6 +335,39 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     });
     return unsubscribe;
   }, []);
+
+  useEffect(() => {
+    if (!isSignedInAccount || !isSupabaseConfigured()) return;
+    if (!isRealAccountUid(resolvedAccountUid)) return;
+    let cancelled = false;
+    void fetchSupabaseFriendships(resolvedAccountUid, { allowNetwork: true }).then((res) => {
+      if (cancelled) return;
+      if (!res.ok && res.error) {
+        if (activeTab === 'friends') {
+          showNotice(`ไม่สามารถโหลดคำขอเป็นเพื่อนได้ (${res.error.code}: ${res.error.message})`, 4200);
+        }
+        return;
+      }
+      const rows = res.data;
+      setSbFriendships(rows);
+      const otherIds = rows
+        .map((r) => (r.requester_id === resolvedAccountUid ? r.addressee_id : r.requester_id))
+        .filter((id) => isRealAccountUid(id));
+      if (otherIds.length > 0) {
+        void fetchSupabaseProfilesByIds(otherIds).then((profRes) => {
+          if (cancelled || !profRes.ok) return;
+          setSbProfilesById((prev) => {
+            const next = { ...prev };
+            for (const p of profRes.data) next[p.id] = p;
+            return next;
+          });
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, isSignedInAccount, resolvedAccountUid]);
 
   const handleConnectPiLogin = async () => {
     if (piLoggingIn) return;
@@ -321,6 +399,17 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
   useEffect(() => {
     setOwnerIntro(loadOwnerProfileIntro(currentUserId));
     setFriendStatuses(loadFriendStatuses(currentUserId));
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = window.localStorage.getItem(`unisociety_followed_creators_v1:${currentUserId}`);
+        const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+        setFollowedCreators(
+          parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {}
+        );
+      } catch {
+        setFollowedCreators({});
+      }
+    }
   }, [currentUserId]);
 
   // Reset tab cleanly when switching between profiles
@@ -400,7 +489,7 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     }
   }, [canEditOwnerProfile, activeTab]);
 
-  const showNotice = (msg: string) => {
+  const showNotice = (msg: string, durationMs = 2800) => {
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
@@ -409,7 +498,7 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     toastTimerRef.current = window.setTimeout(() => {
       setToastMsg(null);
       toastTimerRef.current = null;
-    }, 2800);
+    }, durationMs);
   };
 
   // Current profile identity (either Owner or viewed creator from Feed)
@@ -495,12 +584,15 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     [profilePosts]
   );
 
-  // Follow state synced directly with Feed posts when viewing another creator
+  // Follow state synced directly with Feed posts & persisted per user (never snaps back on empty feed/refresh)
   const isFollowingViewedCreator = useMemo(() => {
     if (isViewingOwnProfile) return false;
+    if (Object.prototype.hasOwnProperty.call(followedCreators, activeProfileName)) {
+      return Boolean(followedCreators[activeProfileName]);
+    }
     const creatorPost = posts.find((p) => !isOwnPost(p) && p.authorName === activeProfileName);
     return Boolean(creatorPost?.isFollowing);
-  }, [isViewingOwnProfile, posts, isOwnPost, activeProfileName]);
+  }, [isViewingOwnProfile, followedCreators, posts, isOwnPost, activeProfileName]);
 
   const viewedFriendStatus: FriendRelationStatus = isViewingOwnProfile
     ? 'friend'
@@ -509,6 +601,18 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
   const handleToggleFollowViewedCreator = () => {
     if (isViewingOwnProfile) return;
     const nextFollow = !isFollowingViewedCreator;
+    setFollowedCreators((prev) => {
+      const next = { ...prev, [activeProfileName]: nextFollow };
+      try {
+        window.localStorage.setItem(
+          `unisociety_followed_creators_v1:${currentUserId}`,
+          JSON.stringify(next)
+        );
+      } catch {
+        // Ignore storage quota restrictions safely
+      }
+      return next;
+    });
     const hasCreatorPosts = posts.some((p) => !isOwnPost(p) && p.authorName === activeProfileName);
     if (hasCreatorPosts) {
       setPosts((prev) =>
@@ -524,20 +628,25 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     );
   };
 
-  const handleToggleFriendStatus = (personName: string) => {
+  const handleToggleFriendStatus = (personName: string, targetUid?: string) => {
     if (!isSignedInAccount) {
       openLoginModal(`กรุณาเข้าสู่ระบบด้วย Pi Network หรือบัญชี Google เพื่อเพิ่มเพื่อนกับ ${personName}`);
       return;
     }
-    setFriendStatuses((prev) => {
-      const current = prev[personName] ?? 'none';
-      const next: FriendRelationStatus =
-        current === 'friend' ? 'none' : current === 'requested' ? 'friend' : 'requested';
-      const updated = { ...prev, [personName]: next };
+    const current = friendStatuses[personName] ?? 'none';
+    const next: FriendRelationStatus =
+      current === 'friend' ? 'none' : current === 'requested' ? 'friend' : 'requested';
+    const effectiveTargetUid = targetUid && isRealAccountUid(targetUid) ? targetUid : null;
+    const canSyncCloud = Boolean(
+      effectiveTargetUid && isRealAccountUid(resolvedAccountUid) && isSupabaseConfigured()
+    );
+
+    const prevMap = friendStatuses;
+    const updated = { ...prevMap, [personName]: next };
+    setFriendStatuses(updated);
+
+    if (!canSyncCloud || !effectiveTargetUid) {
       saveFriendStatuses(currentUserId, updated);
-      if (next === 'requested' && isSupabaseConfigured()) {
-        void requestSupabaseFriendship(currentUserId, personName);
-      }
       showNotice(
         next === 'requested'
           ? `ส่งคำขอเป็นเพื่อนถึง ${personName} แล้ว`
@@ -545,8 +654,309 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
             ? `เป็นเพื่อนกับ ${personName} เรียบร้อยแล้ว`
             : `ยกเลิกการเป็นเพื่อนกับ ${personName} แล้ว`
       );
-      return updated;
-    });
+      return;
+    }
+
+    if (next === 'requested') {
+      void requestSupabaseFriendship(resolvedAccountUid, effectiveTargetUid).then((res) => {
+        if (!res.ok || !res.data) {
+          setFriendStatuses(prevMap);
+          saveFriendStatuses(currentUserId, prevMap);
+          showNotice(
+            res.error
+              ? `ส่งคำขอไม่สำเร็จ (${res.error.code}: ${res.error.message})`
+              : 'ไม่สามารถส่งคำขอเป็นเพื่อนได้ชั่วคราว',
+            4200
+          );
+          return;
+        }
+        const saved = res.data;
+        saveFriendStatuses(currentUserId, updated);
+        setSbFriendships((rows) => [
+          saved,
+          ...rows.filter(
+            (r) =>
+              !(
+                r.requester_id === saved.requester_id &&
+                r.addressee_id === saved.addressee_id
+              )
+          ),
+        ]);
+        showNotice(`ส่งคำขอเป็นเพื่อนถึง ${personName} แล้ว`);
+      });
+    } else if (next === 'friend') {
+      void updateSupabaseFriendshipStatus(effectiveTargetUid, resolvedAccountUid, 'accepted').then(
+        (res) => {
+          if (!res.ok) {
+            setFriendStatuses(prevMap);
+            saveFriendStatuses(currentUserId, prevMap);
+            showNotice(
+              res.error
+                ? `ตอบรับเพื่อนไม่สำเร็จ (${res.error.code}: ${res.error.message})`
+                : 'ไม่สามารถตอบรับคำขอเป็นเพื่อนได้ชั่วคราว',
+              4200
+            );
+            return;
+          }
+          saveFriendStatuses(currentUserId, updated);
+          setSbFriendships((rows) =>
+            rows.map((r) =>
+              r.requester_id === effectiveTargetUid && r.addressee_id === resolvedAccountUid
+                ? { ...r, status: 'accepted', updated_at: new Date().toISOString() }
+                : r
+            )
+          );
+          showNotice(`เป็นเพื่อนกับ ${personName} เรียบร้อยแล้ว`);
+        }
+      );
+    } else {
+      const existingRow = sbFriendships.find(
+        (r) =>
+          (r.requester_id === resolvedAccountUid && r.addressee_id === effectiveTargetUid) ||
+          (r.requester_id === effectiveTargetUid && r.addressee_id === resolvedAccountUid)
+      );
+      if (existingRow) {
+        void updateSupabaseFriendshipStatus(
+          existingRow.requester_id,
+          existingRow.addressee_id,
+          'declined'
+        ).then((res) => {
+          if (!res.ok) {
+            setFriendStatuses(prevMap);
+            saveFriendStatuses(currentUserId, prevMap);
+            showNotice(
+              res.error
+                ? `ยกเลิกการเป็นเพื่อนไม่สำเร็จ (${res.error.code}: ${res.error.message})`
+                : 'ไม่สามารถอัปเดตสถานะเพื่อนได้ชั่วคราว',
+              4200
+            );
+            return;
+          }
+          saveFriendStatuses(currentUserId, updated);
+          setSbFriendships((rows) =>
+            rows.map((r) =>
+              r.requester_id === existingRow.requester_id &&
+              r.addressee_id === existingRow.addressee_id
+                ? { ...r, status: 'declined', updated_at: new Date().toISOString() }
+                : r
+            )
+          );
+          showNotice(`ยกเลิกการเป็นเพื่อนกับ ${personName} แล้ว`);
+        });
+      } else {
+        saveFriendStatuses(currentUserId, updated);
+        showNotice(`ยกเลิกการเป็นเพื่อนกับ ${personName} แล้ว`);
+      }
+    }
+  };
+
+  const handleSearchSupabaseFriends = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isSignedInAccount) {
+      openLoginModal('กรุณาเข้าสู่ระบบเพื่อค้นหาเพื่อนจากระบบ UniSociety');
+      return;
+    }
+    const q = sbSearchQuery.trim();
+    if (!q || !isSupabaseConfigured()) return;
+    setSbSearchLoading(true);
+    setSbSearchDone(false);
+    try {
+      const res = await searchSupabaseProfiles(q, 12);
+      if (!res.ok && res.error) {
+        showNotice(`ค้นหาเพื่อนไม่สำเร็จ (${res.error.code}: ${res.error.message})`, 4200);
+        return;
+      }
+      const filtered = res.data.filter((p) => p.id !== resolvedAccountUid);
+      setSbSearchResults(filtered);
+      if (filtered.length > 0) {
+        setSbProfilesById((prev) => {
+          const next = { ...prev };
+          for (const p of filtered) next[p.id] = p;
+          return next;
+        });
+      }
+      setSbSearchDone(true);
+    } finally {
+      setSbSearchLoading(false);
+    }
+  };
+
+  const handleSendSupabaseFriendRequest = async (target: SupabaseProfileRecord) => {
+    if (!isSignedInAccount || !isRealAccountUid(resolvedAccountUid)) {
+      openLoginModal('กรุณาเข้าสู่ระบบก่อนส่งคำขอเป็นเพื่อนค่ะ');
+      return;
+    }
+    setSbFriendBusyId(target.id);
+    try {
+      const res = await requestSupabaseFriendship(resolvedAccountUid, target.id);
+      if (!res.ok || !res.data) {
+        showNotice(
+          res.error
+            ? `ส่งคำขอไม่สำเร็จ (${res.error.code}: ${res.error.message})`
+            : 'ไม่สามารถส่งคำขอเป็นเพื่อนได้ชั่วคราว กรุณาลองใหม่ค่ะ',
+          4200
+        );
+        return;
+      }
+      const saved = res.data;
+      setSbProfilesById((prev) => ({ ...prev, [target.id]: target }));
+      setSbFriendships((prev) => [
+        saved,
+        ...prev.filter(
+          (r) => !(r.requester_id === saved.requester_id && r.addressee_id === saved.addressee_id)
+        ),
+      ]);
+      showNotice(`ส่งคำขอเป็นเพื่อนถึง ${target.display_name || (target.username ? `@${target.username}` : 'สมาชิก UniSociety')} แล้ว ✨`);
+    } finally {
+      setSbFriendBusyId(null);
+    }
+  };
+
+  const handleRespondSupabaseFriendRequest = async (
+    req: SupabaseFriendshipRecord,
+    nextStatus: 'accepted' | 'declined'
+  ) => {
+    setSbFriendBusyId(req.requester_id);
+    try {
+      const res = await updateSupabaseFriendshipStatus(
+        req.requester_id,
+        req.addressee_id,
+        nextStatus
+      );
+      if (!res.ok) {
+        showNotice(
+          res.error
+            ? `อัปเดตสถานะเพื่อนไม่สำเร็จ (${res.error.code}: ${res.error.message})`
+            : 'ไม่สามารถอัปเดตคำขอเป็นเพื่อนได้ชั่วคราว',
+          4200
+        );
+        return;
+      }
+      setSbFriendships((prev) =>
+        prev.map((row) =>
+          row.requester_id === req.requester_id && row.addressee_id === req.addressee_id
+            ? { ...row, status: nextStatus, updated_at: new Date().toISOString() }
+            : row
+        )
+      );
+      showNotice(
+        nextStatus === 'accepted'
+          ? 'ตอบรับคำขอเป็นเพื่อนเรียบร้อยแล้ว 🎉'
+          : 'ปฏิเสธคำขอเป็นเพื่อนแล้ว'
+      );
+    } finally {
+      setSbFriendBusyId(null);
+    }
+  };
+
+  const handleSyncProfilePostsFromSupabase = async () => {
+    if (!isSignedInAccount || !isSupabaseConfigured() || sbPostsSyncing) return;
+    setSbPostsSyncing(true);
+    try {
+      const viewerUid = isRealAccountUid(resolvedAccountUid) ? resolvedAccountUid : null;
+      const friendIds = getAcceptedFriendIdsFromRows(sbFriendships, viewerUid);
+      const res = await fetchSupabasePosts(25, {
+        allowNetwork: true,
+        forceRefresh: true,
+        viewerUserId: viewerUid,
+        friendIds,
+      });
+      if (!res.ok && res.error) {
+        showNotice(`ซิงก์โพสต์ไม่สำเร็จ (${res.error.code}: ${res.error.message})`, 4200);
+        return;
+      }
+      const rows = res.data;
+      if (rows.length === 0) {
+        showNotice('ยังไม่มีโพสต์เพิ่มเติมบนคลาวด์ค่ะ');
+        return;
+      }
+      let added = 0;
+      setPosts((prev) => {
+        const ids = new Set(prev.map((p) => p.id));
+        const incoming: FeedPost[] = [];
+        for (const row of rows) {
+          const id = row.id || `sb-post-${row.created_at || Date.now()}`;
+          if (ids.has(id)) continue;
+          ids.add(id);
+          const createdAt = row.created_at ? Date.parse(row.created_at) : Date.now();
+          const safeTime = Number.isFinite(createdAt) ? createdAt : Date.now();
+          const safeMediaUrls = sanitizeMediaUrls(row.media_urls);
+          const mediaItems = safeMediaUrls.map((url, idx) => {
+            const isVideo = /\.(?:mp4|webm|mov|m4v)(?:[?#]|$)/i.test(url);
+            return {
+              id: `sb-m-${id}-${idx}`,
+              kind: isVideo ? ('video' as const) : ('image' as const),
+              url,
+              fileName: isVideo ? `video-${idx + 1}.mp4` : `image-${idx + 1}.jpg`,
+            };
+          });
+          const hasVideo = mediaItems.some((m) => m.kind === 'video');
+          const privacyVal = (row.privacy as PostPrivacySetting | undefined) || 'public';
+          const cleanName =
+            typeof row.author_name === 'string' && row.author_name.trim() && row.author_name.trim() !== row.author_id
+              ? row.author_name.trim()
+              : sbProfilesById[row.author_id]?.display_name || 'สมาชิก UniSociety';
+          incoming.push({
+            id,
+            authorId: row.author_id,
+            authorName: cleanName,
+            authorAvatar: 'ramida',
+            authorAvatarUrl:
+              typeof row.author_avatar_url === 'string' && /^https?:\/\//i.test(row.author_avatar_url)
+                ? row.author_avatar_url
+                : undefined,
+            timeAgo: formatThaiRelativeTime(safeTime, Date.now()),
+            createdAt: safeTime,
+            location: '',
+            isFollowing: false,
+            content: row.content || '',
+            hashtags: row.content?.match(/#[\u0E00-\u0E7Fa-zA-Z0-9_]+/g) ?? ['#PopSocial'],
+            media: mediaItems.length > 0 ? mediaItems : undefined,
+            mediaType: mediaItems.length > 0 ? (hasVideo ? 'video' : 'image') : undefined,
+            privacy: privacyVal,
+            likesCount: 0,
+            likedByMe: false,
+            sharesCount: 0,
+            comments: [],
+            origin: 'feed',
+            publishedToFeed: privacyVal !== 'only-me',
+          });
+        }
+        added = incoming.length;
+        if (!incoming.length) return prev;
+        return [...incoming, ...prev].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+      });
+      const authorIds = Array.from(new Set(rows.map((r) => r.author_id).filter((id) => isRealAccountUid(id))));
+      if (authorIds.length > 0) {
+        void fetchSupabaseProfilesByIds(authorIds).then((profRes) => {
+          if (!profRes.ok || profRes.data.length === 0) return;
+          const byId = new Map(profRes.data.map((p) => [p.id, p]));
+          setSbProfilesById((prev) => {
+            const next = { ...prev };
+            for (const p of profRes.data) next[p.id] = p;
+            return next;
+          });
+          setPosts((prev) =>
+            prev.map((post) => {
+              if (!post.authorId) return post;
+              const prof = byId.get(post.authorId);
+              if (!prof) return post;
+              const nextName = prof.display_name || (prof.username ? `@${prof.username}` : '') || post.authorName;
+              const nextAvatar =
+                typeof prof.avatar_url === 'string' && /^https?:\/\//i.test(prof.avatar_url)
+                  ? prof.avatar_url
+                  : post.authorAvatarUrl;
+              return nextName === post.authorName && nextAvatar === post.authorAvatarUrl
+                ? post
+                : { ...post, authorName: nextName, authorAvatarUrl: nextAvatar };
+            })
+          );
+        });
+      }
+      showNotice(added > 0 ? `ซิงก์โพสต์ข้ามเครื่องแล้ว ${added} รายการ ✨` : 'โพสต์เป็นข้อมูลล่าสุดแล้วค่ะ');
+    } finally {
+      setSbPostsSyncing(false);
+    }
   };
 
   // Friends list (excludes self if viewing another creator)
@@ -558,13 +968,22 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     [isViewingOwnProfile, activeProfileName]
   );
 
-  const friendsCount = useMemo(
-    () =>
-      COMMUNITY_PROFILE_DIRECTORY.filter(
-        (p) => (friendStatuses[p.name] ?? p.defaultRelation) === 'friend'
-      ).length,
-    [friendStatuses]
-  );
+  const friendsCount = useMemo(() => {
+    const directoryCount = COMMUNITY_PROFILE_DIRECTORY.filter(
+      (p) => (friendStatuses[p.name] ?? p.defaultRelation) === 'friend'
+    ).length;
+    if (!isSignedInAccount || sbFriendships.length === 0) return directoryCount;
+    const directoryIds = new Set(COMMUNITY_PROFILE_DIRECTORY.map((p) => p.id));
+    const uniqueCloudFriends = new Set<string>();
+    for (const row of sbFriendships) {
+      if (row.status !== 'accepted') continue;
+      const peerId = row.requester_id === resolvedAccountUid ? row.addressee_id : row.requester_id;
+      if (peerId && peerId !== resolvedAccountUid && !directoryIds.has(peerId)) {
+        uniqueCloudFriends.add(peerId);
+      }
+    }
+    return directoryCount + uniqueCloudFriends.size;
+  }, [friendStatuses, isSignedInAccount, sbFriendships, resolvedAccountUid]);
 
   // Auto-collected photos from ALL active posts of this profile
   const uploadedPostPhotos = useMemo<ProfilePhotoItem[]>(() => {
@@ -752,21 +1171,35 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     };
     setNowMs(profileScopedPost.createdAt ?? Date.now());
     const syncPromise = upsertPost(profileScopedPost, true);
-    if (isSupabaseConfigured()) {
+    if (isSupabaseConfigured() && isRealAccountUid(resolvedAccountUid)) {
+      const safeMediaUrls = sanitizeMediaUrls((profileScopedPost.media ?? []).map((m) => m.url));
       void upsertSupabaseProfile({
-        id: currentUserId,
+        id: resolvedAccountUid,
+        username: piSession?.verified && !piSession.isFallback ? piSession.username : undefined,
         display_name: effectiveUser.displayName,
         role_title: effectiveUser.roleTitle,
         avatar_url: effectiveUser.avatarUrl,
         auth_provider: piSession?.verified && !piSession.isFallback ? 'pi_network' : 'google',
+      }).then((profRes) => {
+        if (!profRes.ok && profRes.error) {
+          console.warn('[SupabaseProfile] upsert error:', profRes.error);
+        }
       });
       void createSupabasePost({
         id: profileScopedPost.id,
-        author_id: currentUserId,
+        author_id: resolvedAccountUid,
         author_name: effectiveUser.displayName,
         author_avatar_url: effectiveUser.avatarUrl,
         content: profileScopedPost.content || '',
+        media_urls: safeMediaUrls.length > 0 ? safeMediaUrls : null,
         privacy: profileScopedPost.privacy || 'public',
+      }).then((postRes) => {
+        if (!postRes.ok && postRes.error) {
+          showNotice(
+            `บันทึกบนเครื่องแล้ว แต่ส่งขึ้น Supabase ไม่สำเร็จ (${postRes.error.code}: ${postRes.error.message})`,
+            4500
+          );
+        }
       });
     }
     const baseMsg = 'เผยแพร่โพสต์บนหน้าโปรไฟล์ของคุณแล้ว (กดปุ่ม “แชร์” หากต้องการส่งขึ้นหน้าฟีดหลัก)';
@@ -1519,10 +1952,11 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
   };
 
   const copyTextWithNotice = (text: string, notice: string) => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(text).catch(() => {});
-    }
-    showNotice(notice);
+    void copyTextWithFallback(text).then((copied) => {
+      showNotice(
+        copied ? notice : 'ไม่สามารถคัดลอกอัตโนมัติได้ กรุณาคัดลอกลิงก์ด้วยตนเอง'
+      );
+    });
   };
 
   const activeOptionsPost = optionsModalPostId
@@ -2385,6 +2819,19 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
                   onOpenStudio={() => onNavigateRoute('studio')}
                 />
               )}
+              {isSignedInAccount && isSupabaseConfigured() && isViewingOwnProfile && (
+                <div className="flex justify-end px-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleSyncProfilePostsFromSupabase()}
+                    disabled={sbPostsSyncing}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 hover:bg-[#FDF2F4] border border-[#D4AF37]/55 text-[11.5px] font-bold text-[#1B4332] shadow-xs cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 text-[#B58922] ${sbPostsSyncing ? 'animate-spin' : ''}`} />
+                    <span>{sbPostsSyncing ? 'กำลังซิงก์โพสต์...' : 'ซิงก์โพสต์ข้ามเครื่อง'}</span>
+                  </button>
+                </div>
+              )}
 
               {/* Facebook Posts Header Bar (Filter Chips + List View / Grid View Toggle) */}
               <section
@@ -2666,7 +3113,9 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
                         </div>
                       )}
 
-                      <AutoPostLinkPreview content={post.content} linkPreview={post.linkPreview} />
+                      <SectionErrorBoundary sectionName="ตัวอย่างลิงก์" compact>
+                        <AutoPostLinkPreview content={post.content} linkPreview={post.linkPreview} />
+                      </SectionErrorBoundary>
 
                       {post.media && post.media.length > 0 ? (
                         <FeedMediaGallery
@@ -2851,13 +3300,163 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
         {/* TAB 3: FACEBOOK FRIENDS ("เพื่อน")                                */}
         {/* ================================================================ */}
         {activeTab === 'friends' && (
-          <ProfileFriendsTab
-            people={visibleFriendsList}
-            friendStatuses={friendStatuses}
-            onToggleFriend={handleToggleFriendStatus}
-            onOpenPersonProfile={handleOpenFriendTarget}
-            onMessagePerson={() => onNavigateRoute('chat')}
-          />
+          <div className="space-y-4">
+            {isSignedInAccount && isSupabaseConfigured() && (
+              <section
+                aria-label="ค้นหาเพื่อนและคำขอเป็นเพื่อนข้ามเครื่อง"
+                className="bg-white/95 rounded-[22px] p-4 border border-[#EED8DC] shadow-xs space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-extrabold text-[#1B4332] flex items-center gap-1.5">
+                      <Users className="w-4 h-4 text-[#B58922]" />
+                      <span>ค้นหาเพื่อน &amp; คำขอเป็นเพื่อน (Cloud Sync)</span>
+                    </h3>
+                    <p className="text-[11px] text-[#5C7367]">
+                      ค้นหาจากชื่อแสดงผลหรือชื่อผู้ใช้ (@username) เพื่อเพิ่มเพื่อนข้ามอุปกรณ์
+                    </p>
+                  </div>
+                </div>
+
+                <form onSubmit={(e) => void handleSearchSupabaseFriends(e)} className="flex items-center gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <Search className="w-4 h-4 text-[#7D9487] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={sbSearchQuery}
+                      onChange={(e) => setSbSearchQuery(e.target.value)}
+                      placeholder="พิมพ์ชื่อเพื่อน หรือ username..."
+                      className="w-full h-10 pl-9 pr-3 rounded-xl bg-[#FDF2F4] border border-[#E5CFD4] text-xs sm:text-sm text-[#1B4332] placeholder:text-[#7A8F84] focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={sbSearchLoading || !sbSearchQuery.trim()}
+                    className="h-10 px-4 rounded-xl bg-[#1B4332] hover:bg-[#133225] disabled:opacity-55 text-[#F6D87E] text-xs font-extrabold cursor-pointer shrink-0"
+                  >
+                    {sbSearchLoading ? 'กำลังค้นหา...' : 'ค้นหา'}
+                  </button>
+                </form>
+
+                {sbSearchDone && sbSearchResults.length === 0 && (
+                  <p className="text-xs text-[#6B8075]">ไม่พบสมาชิกที่ตรงกับคำค้นหา “{sbSearchQuery.trim()}”</p>
+                )}
+
+                {sbSearchResults.length > 0 && (
+                  <div className="space-y-2">
+                    {sbSearchResults.map((person) => {
+                      const existing = sbFriendships.find(
+                        (f) =>
+                          (f.requester_id === resolvedAccountUid && f.addressee_id === person.id) ||
+                          (f.addressee_id === resolvedAccountUid && f.requester_id === person.id)
+                      );
+                      const label =
+                        person.display_name || (person.username ? `@${person.username}` : 'สมาชิก UniSociety');
+                      return (
+                        <div
+                          key={person.id}
+                          className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-[#FDF2F4]/75 border border-[#EED8DC]"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs sm:text-sm font-bold text-[#1B4332] truncate">{label}</p>
+                            {person.username && (
+                              <p className="text-[11px] text-[#6B8075] truncate">@{person.username}</p>
+                            )}
+                          </div>
+                          {existing?.status === 'accepted' ? (
+                            <span className="px-3 py-1.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-bold inline-flex items-center gap-1 shrink-0">
+                              <UserCheck className="w-3.5 h-3.5" />
+                              <span>เป็นเพื่อนแล้ว</span>
+                            </span>
+                          ) : existing?.status === 'pending' && existing.requester_id === resolvedAccountUid ? (
+                            <span className="px-3 py-1.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold shrink-0">
+                              ส่งคำขอแล้ว
+                            </span>
+                          ) : existing?.status === 'pending' && existing.addressee_id === resolvedAccountUid ? (
+                            <button
+                              type="button"
+                              disabled={sbFriendBusyId === person.id}
+                              onClick={() => void handleRespondSupabaseFriendRequest(existing, 'accepted')}
+                              className="px-3 py-1.5 rounded-full bg-[#1B4332] text-[#F6D87E] text-[11px] font-bold cursor-pointer shrink-0 disabled:opacity-60"
+                            >
+                              ตอบรับเพื่อน
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={sbFriendBusyId === person.id}
+                              onClick={() => void handleSendSupabaseFriendRequest(person)}
+                              className="px-3 py-1.5 rounded-full bg-gradient-to-r from-[#D4AF37] to-[#B89022] text-[#102E21] text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-60"
+                            >
+                              <UserPlus className="w-3.5 h-3.5" />
+                              <span>เพิ่มเพื่อน</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {sbFriendships.some(
+                  (f) => f.addressee_id === resolvedAccountUid && f.status === 'pending'
+                ) && (
+                  <div className="pt-2 border-t border-[#F0DCE1] space-y-2">
+                    <p className="text-xs font-extrabold text-[#1B4332]">คำขอเป็นเพื่อนที่รอตอบรับ</p>
+                    {sbFriendships
+                      .filter((f) => f.addressee_id === resolvedAccountUid && f.status === 'pending')
+                      .map((req) => {
+                        const senderProfile = sbProfilesById[req.requester_id];
+                        const senderName =
+                          senderProfile?.display_name ||
+                          (senderProfile?.username ? `@${senderProfile.username}` : 'สมาชิก UniSociety');
+                        return (
+                        <div
+                          key={`${req.requester_id}-${req.addressee_id}`}
+                          className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-amber-50/80 border border-amber-200/80"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-[#1B4332] truncate">{senderName}</p>
+                            {senderProfile?.username && (
+                              <p className="text-[10.5px] text-[#6B8075] truncate">
+                                @{senderProfile.username}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={sbFriendBusyId === req.requester_id}
+                              onClick={() => void handleRespondSupabaseFriendRequest(req, 'accepted')}
+                              className="px-2.5 py-1 rounded-full bg-[#1B4332] text-[#F6D87E] text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                            >
+                              รับเป็นเพื่อน
+                            </button>
+                            <button
+                              type="button"
+                              disabled={sbFriendBusyId === req.requester_id}
+                              onClick={() => void handleRespondSupabaseFriendRequest(req, 'declined')}
+                              className="px-2.5 py-1 rounded-full bg-white border border-[#E5CFD4] text-[#6B8075] text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                            >
+                              ปฏิเสธ
+                            </button>
+                          </div>
+                        </div>
+                        );
+                      })}
+                  </div>
+                )}
+              </section>
+            )}
+
+            <ProfileFriendsTab
+              people={visibleFriendsList}
+              friendStatuses={friendStatuses}
+              onToggleFriend={handleToggleFriendStatus}
+              onOpenPersonProfile={handleOpenFriendTarget}
+              onMessagePerson={() => onNavigateRoute('chat')}
+            />
+          </div>
         )}
 
         {/* ================================================================ */}
@@ -3776,6 +4375,18 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
               if (!targetPost || isOwnPost(targetPost)) return;
               const displayTargetName = targetPost.authorName;
               const nextFollow = !targetPost.isFollowing;
+              setFollowedCreators((prev) => {
+                const next = { ...prev, [displayTargetName]: nextFollow };
+                try {
+                  window.localStorage.setItem(
+                    `unisociety_followed_creators_v1:${currentUserId}`,
+                    JSON.stringify(next)
+                  );
+                } catch {
+                  // Ignore storage quota restrictions safely
+                }
+                return next;
+              });
               setPosts((prev) =>
                 prev.map((p) => {
                   if (isOwnPost(p)) return p;

@@ -72,8 +72,21 @@ import {
   exitRealTimeSession,
   getAdaptiveRealTimeConstraints,
 } from '../../utils/p2pRelayPool';
-import { sendPiPayment, subscribePiSession } from '../../utils/piIntegration';
+import { getStoredPiSession, sendPiPayment, subscribePiSession } from '../../utils/piIntegration';
 import { updateLiveSystemContext } from '../../utils/liveSystemContext';
+import { openLoginModal } from '../EntryChoiceModal';
+import { auth } from '../../firebase';
+import {
+  isRealAccountUid,
+  isSupabaseConfigured,
+  setSupabaseLiveRoomOffline,
+  subscribeSupabaseLiveRooms,
+  upsertSupabaseLiveRoom,
+  type SupabaseLiveRoomRecord,
+} from '../../lib/supabaseClient';
+import { SupabaseLiveWebRtcSession } from '../../utils/liveWebRtcSignaling';
+import { toYouTubeEmbedUrl } from '../../utils/youtubeResolver';
+import { extractYouTubeVideoId } from '../feed/storiesAndClipsData';
 const isHumanVerified = (): boolean => false;
 import {
   FrameLoopDetector,
@@ -124,6 +137,8 @@ interface ActiveGiftBurst {
 
 interface PopLiveArenaProps {
   hostName?: string;
+  hostUserId?: string;
+  isSignedIn?: boolean;
   roomTitle?: string;
   initialCategory?: LiveCategoryId;
   initialViewers?: number;
@@ -143,6 +158,8 @@ function resolveInitialCategory(raw?: string): LiveCategoryId {
 
 export const PopLiveArena: React.FC<PopLiveArenaProps> = ({
   hostName = 'คุณ (PopSocial Host)',
+  hostUserId,
+  isSignedIn = false,
   roomTitle,
   initialCategory = 'music',
   initialViewers = 428,
@@ -180,7 +197,7 @@ export const PopLiveArena: React.FC<PopLiveArenaProps> = ({
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const seenMsgIdsRef = useRef<Set<string>>(new Set());
 
-  // Camera, Mic & Beauty Filter
+  // Camera, Mic & Beauty Filter (Strictly On-Demand — NEVER requested automatically)
   const [cameraOn, setCameraOn] = useState<boolean>(false);
   const [cameraError, setCameraError] = useState<string>('');
   const [micMuted, setMicMuted] = useState<boolean>(false);
@@ -188,6 +205,38 @@ export const PopLiveArena: React.FC<PopLiveArenaProps> = ({
   const [beautyFilter, setBeautyFilter] = useState<LiveBeautyFilterId>('pearlPink');
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+
+  // Supabase Realtime `live_rooms` + Zero-Cost WebRTC Broadcast + YouTube Live Embed
+  const [liveRooms, setLiveRooms] = useState<SupabaseLiveRoomRecord[]>([]);
+  const [activeRoom, setActiveRoom] = useState<SupabaseLiveRoomRecord | null>(null);
+  const [hostStreamMode, setHostStreamMode] = useState<'webrtc' | 'youtube'>('webrtc');
+  const [youtubeLiveInput, setYoutubeLiveInput] = useState<string>('');
+  const [activeYoutubeEmbedUrl, setActiveYoutubeEmbedUrl] = useState<string>('');
+  const [rtcStatus, setRtcStatus] = useState<'idle' | 'connecting' | 'connected' | 'disconnected' | 'unavailable'>('idle');
+  const [rtcPeerCount, setRtcPeerCount] = useState<number>(0);
+  const [startingLive, setStartingLive] = useState<boolean>(false);
+  const liveRtcRef = useRef<SupabaseLiveWebRtcSession | null>(null);
+  const activeHostRoomIdRef = useRef<string | null>(null);
+  const viewerPeerIdRef = useRef<string>(
+    `v_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+  );
+
+  const effectiveIsSignedIn = Boolean(
+    isSignedIn ||
+      auth.currentUser?.uid ||
+      (() => {
+        const s = getStoredPiSession();
+        return Boolean(s?.verified && !s.isFallback);
+      })()
+  );
+
+  const effectiveHostUid = useMemo(() => {
+    const pi = getStoredPiSession();
+    if (pi?.verified && !pi.isFallback && isRealAccountUid(pi.uid)) return pi.uid;
+    if (auth.currentUser?.uid && isRealAccountUid(auth.currentUser.uid)) return auth.currentUser.uid;
+    if (isRealAccountUid(hostUserId)) return hostUserId;
+    return viewerPeerIdRef.current;
+  }, [hostUserId]);
 
   // Pre-Live 3D Head-Turn Liveness & In-Live Anti-Rerun Monitor (Zero-PII on-device)
   const [livenessGateMode, setLivenessGateMode] = useState<'none' | 'prelive' | 'ping'>('none');
@@ -642,6 +691,19 @@ export const PopLiveArena: React.FC<PopLiveArenaProps> = ({
       streamRef.current = null;
     }
     if (videoRef.current) videoRef.current.srcObject = null;
+    if (liveRtcRef.current) {
+      liveRtcRef.current.dispose();
+      liveRtcRef.current = null;
+    }
+    const ownedRoomId = activeHostRoomIdRef.current;
+    if (ownedRoomId) {
+      activeHostRoomIdRef.current = null;
+      void setSupabaseLiveRoomOffline(ownedRoomId);
+    }
+    setActiveRoom(null);
+    setActiveYoutubeEmbedUrl('');
+    setRtcStatus('idle');
+    setRtcPeerCount(0);
     setCameraOn(false);
     setIsLiveOn(false);
     setActiveAttestation(null);
@@ -841,35 +903,8 @@ export const PopLiveArena: React.FC<PopLiveArenaProps> = ({
     };
     navigator.mediaDevices?.addEventListener?.('devicechange', handleDeviceChange);
 
-    // Sample 64-bit Perceptual dHash in RAM every 2 seconds
-    loopMonitorIntervalRef.current = window.setInterval(() => {
-      if (livenessModeRef.current !== 'none') return;
-      const vid = videoRef.current;
-      if (!vid || vid.readyState < 2) return;
-      const verdict = detector.sampleVideo(vid);
-      if (verdict.status === 'video_loop' || verdict.status === 'static_freeze') {
-        setAntiRerunStatus('alert');
-        if (streamRef.current) {
-          void startLivenessGate('ping', streamRef.current, verdict.detail || 'ตรวจพบความผิดปกติของภาพสด');
-        }
-      }
-    }, 2000);
-
-    // Schedule randomized periodic Quick Liveness Ping every 5–7 minutes
-    const scheduleNextPing = () => {
-      const delayMs = 300_000 + Math.floor(Math.random() * 120_000);
-      periodicPingTimerRef.current = window.setTimeout(() => {
-        if (streamRef.current && livenessModeRef.current === 'none') {
-          void startLivenessGate(
-            'ping',
-            streamRef.current,
-            'สุ่มตรวจยืนยันตัวตนสดตามรอบเวลา (Anti-Rerun Protection)'
-          );
-        }
-        scheduleNextPing();
-      }, delayMs);
-    };
-    scheduleNextPing();
+    // Note: Keep real track-end & virtual-camera checks active without forcing
+    // background MediaPipe CDN pings that can interrupt On-Demand WebRTC streams.
 
     return () => {
       videoTrack?.removeEventListener('ended', handleTrackEnded);
@@ -878,34 +913,236 @@ export const PopLiveArena: React.FC<PopLiveArenaProps> = ({
     };
   }, [cameraOn, isLiveOn]);
 
-  // Cleanup camera stream, MediaPipe loops & timers on unmount
+  // Attach local camera stream whenever <video> mounts after cameraOn flips true
   useEffect(() => {
-    return () => {
+    if (cameraOn && videoRef.current && streamRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+      void videoRef.current.play().catch(() => {});
+    }
+  }, [cameraOn]);
+
+  // Subscribe to real-time active `live_rooms` (only when PopLiveArena is open; never calls camera/mic)
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return;
+    return subscribeSupabaseLiveRooms((rows) => {
+      setLiveRooms(rows);
+    });
+  }, []);
+
+  // Cleanup camera stream, WebRTC signaling, live_rooms status, MediaPipe loops & timers on unmount / pagehide
+  useEffect(() => {
+    const cleanupLiveResources = () => {
       clearLivenessLoop();
       stopAntiRerunMonitors();
       if (pendingStreamRef.current) {
         pendingStreamRef.current.getTracks().forEach((t) => t.stop());
+        pendingStreamRef.current = null;
       }
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+      }
+      if (liveRtcRef.current) {
+        liveRtcRef.current.dispose();
+        liveRtcRef.current = null;
+      }
+      if (activeHostRoomIdRef.current) {
+        const roomIdToClose = activeHostRoomIdRef.current;
+        activeHostRoomIdRef.current = null;
+        void setSupabaseLiveRoomOffline(roomIdToClose);
       }
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       if (tapComboTimerRef.current) window.clearTimeout(tapComboTimerRef.current);
       if (giftBurstTimerRef.current) window.clearTimeout(giftBurstTimerRef.current);
     };
+    window.addEventListener('pagehide', cleanupLiveResources);
+    return () => {
+      window.removeEventListener('pagehide', cleanupLiveResources);
+      cleanupLiveResources();
+    };
   }, []);
+
+  const stopAnyLiveSession = (msg = 'ปิดไลฟ์สดเรียบร้อยแล้ว (ปิดกล้องและไมค์ทันที)') => {
+    stopLiveBroadcastWithAlert(msg, false);
+  };
+
+  const handleJoinLiveRoom = (room: SupabaseLiveRoomRecord) => {
+    if (activeHostRoomIdRef.current) {
+      stopAnyLiveSession('สลับออกจากห้องไลฟ์ของคุณเพื่อเข้าชมห้องอื่นแล้ว');
+    }
+    if (liveRtcRef.current) {
+      liveRtcRef.current.dispose();
+      liveRtcRef.current = null;
+    }
+    setRemoteHostStream(null);
+    setActiveRoom(room);
+    setRemoteHostName(room.host_name || 'โฮสต์ไลฟ์สด');
+    setIsLiveOn(true);
+    setCameraError('');
+
+    if (room.stream_mode === 'youtube' && room.youtube_url) {
+      const embedUrl = toYouTubeEmbedUrl(room.youtube_url);
+      setActiveYoutubeEmbedUrl(embedUrl);
+      setRtcStatus('idle');
+      showToast(`กำลังรับชม YouTube Live: ${room.title}`);
+      return;
+    }
+
+    setActiveYoutubeEmbedUrl('');
+    const rtc = new SupabaseLiveWebRtcSession({
+      roomId: room.id,
+      selfId: viewerPeerIdRef.current,
+      displayName: hostName,
+      callbacks: {
+        onRemoteStream: (stream, _hostId, hName) => {
+          setRemoteHostStream(stream);
+          setIsLiveOn(true);
+          if (hName) setRemoteHostName(hName);
+        },
+        onHostEnded: () => {
+          setRemoteHostStream(null);
+          setActiveRoom(null);
+          setIsLiveOn(false);
+          showToast('โฮสต์ยุติการไลฟ์สดแล้ว');
+        },
+        onPeerCountChange: (count) => setRtcPeerCount(count),
+        onConnectionStateChange: (state) => setRtcStatus(state),
+      },
+    });
+    liveRtcRef.current = rtc;
+    rtc.joinAsViewer(room.host_id, room.host_name || 'โฮสต์ไลฟ์สด');
+    showToast(`กำลังเชื่อมต่อภาพสด WebRTC จาก ${room.host_name || 'โฮสต์'}...`);
+  };
+
+  const startYoutubeLiveBroadcast = async () => {
+    if (!effectiveIsSignedIn) {
+      openLoginModal('กรุณาเข้าสู่ระบบด้วย Pi Network หรือบัญชี Google ก่อนเริ่มไลฟ์สดนะคะ');
+      return;
+    }
+    const videoId = extractYouTubeVideoId(youtubeLiveInput);
+    if (!videoId) {
+      setCameraError('กรุณาวางลิงก์ YouTube Live ที่ถูกต้อง (เช่น youtube.com/live/... หรือ youtu.be/...)');
+      showToast('ลิงก์ YouTube Live ไม่ถูกต้อง กรุณาตรวจสอบอีกครั้ง');
+      return;
+    }
+    const embedUrl = toYouTubeEmbedUrl(videoId);
+    const roomId = `yt_${effectiveHostUid}_${categoryId}`;
+    setCameraError('');
+    setActiveYoutubeEmbedUrl(embedUrl);
+    setIsLiveOn(true);
+    setCameraOn(false);
+    activeHostRoomIdRef.current = roomId;
+    const roomRecord: SupabaseLiveRoomRecord = {
+      id: roomId,
+      host_id: effectiveHostUid,
+      host_name: hostName,
+      title: displayRoomTitle,
+      category: categoryId,
+      stream_mode: 'youtube',
+      youtube_url: embedUrl,
+      is_live: true,
+      viewer_count: Math.max(1, viewerCount),
+    };
+    setActiveRoom(roomRecord);
+    if (isSupabaseConfigured()) {
+      await upsertSupabaseLiveRoom(roomRecord);
+    }
+    showToast('เริ่มไลฟ์สดผ่าน YouTube Live Embed แล้ว 🔴 (รองรับผู้ชมจำนวนมาก)');
+  };
 
   const toggleRealCamera = async () => {
     if (livenessGateMode === 'prelive') {
       cancelPreLiveGate('ปิดโหมดเตรียมถ่ายทอดสดแล้ว');
       return;
     }
-    if (cameraOn) {
-      stopLiveBroadcastWithAlert('ปิดโหมดถ่ายทอดสดแล้ว', false);
+    if (cameraOn || (activeHostRoomIdRef.current && activeYoutubeEmbedUrl)) {
+      stopAnyLiveSession('ปิดไลฟ์สดแล้ว — ปิดกล้อง/ไมค์ และอัปเดตสถานะห้องออฟไลน์เรียบร้อย');
       return;
     }
-    setCameraError('ปิดการขอสิทธิ์เปิดกล้องเพื่อความเป็นส่วนตัว (Zero-PII) — ใช้งานโหมดสตูดิโอไลฟ์ได้ทันที');
-    showToast('ปิดการขอสิทธิ์เปิดกล้องเพื่อความเป็นส่วนตัว (Zero-PII) — รับชมและโต้ตอบในห้องไลฟ์ได้ทันที');
+    if (!effectiveIsSignedIn) {
+      openLoginModal('กรุณาเข้าสู่ระบบด้วย Pi Network หรือบัญชี Google ก่อนเริ่มไลฟ์สดนะคะ');
+      return;
+    }
+    if (hostStreamMode === 'youtube') {
+      await startYoutubeLiveBroadcast();
+      return;
+    }
+    if (startingLive) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setCameraError('เบราว์เซอร์นี้ไม่รองรับการเปิดกล้อง/ไมค์แบบสด (WebRTC)');
+      showToast('เบราว์เซอร์ไม่รองรับ getUserMedia');
+      return;
+    }
+
+    setStartingLive(true);
+    setCameraError('');
+    try {
+      // Strictly ON-DEMAND: called ONLY inside this click handler after login check
+      const constraints = getAdaptiveRealTimeConstraints('live');
+      const mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
+      mediaStream.getAudioTracks().forEach((t) => {
+        t.enabled = !micMuted;
+      });
+      streamRef.current = mediaStream;
+      setCameraOn(true);
+      setIsLiveOn(true);
+      setActiveYoutubeEmbedUrl('');
+      setElapsedSec(0);
+      if (videoRef.current) {
+        videoRef.current.srcObject = mediaStream;
+        void videoRef.current.play().catch(() => {});
+      }
+
+      const roomId = `rtc_${effectiveHostUid}_${categoryId}`;
+      activeHostRoomIdRef.current = roomId;
+      const roomRecord: SupabaseLiveRoomRecord = {
+        id: roomId,
+        host_id: effectiveHostUid,
+        host_name: hostName,
+        title: displayRoomTitle,
+        category: categoryId,
+        stream_mode: 'webrtc',
+        youtube_url: null,
+        is_live: true,
+        viewer_count: Math.max(1, viewerCount),
+      };
+      setActiveRoom(roomRecord);
+
+      if (isSupabaseConfigured()) {
+        void upsertSupabaseLiveRoom(roomRecord);
+      }
+
+      if (liveRtcRef.current) {
+        liveRtcRef.current.dispose();
+      }
+      const rtc = new SupabaseLiveWebRtcSession({
+        roomId,
+        selfId: effectiveHostUid,
+        displayName: hostName,
+        callbacks: {
+          onPeerCountChange: (count) => {
+            setRtcPeerCount(count);
+            setViewerCount(Math.max(1, count + 1));
+          },
+          onConnectionStateChange: (state) => setRtcStatus(state),
+        },
+      });
+      liveRtcRef.current = rtc;
+      rtc.startAsHost(mediaStream);
+
+      realtimeRef.current?.setLocalStream(mediaStream);
+      realtimeRef.current?.publishLiveState(true, displayRoomTitle, categoryId, null);
+      showToast('เริ่มไลฟ์สด WebRTC แล้ว 🔴 (ต้นทุนศูนย์ผ่าน Supabase Realtime)');
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.name === 'NotAllowedError'
+          ? 'ไม่ได้รับอนุญาตให้ใช้กล้อง/ไมค์ กรุณากดอนุญาตในเบราว์เซอร์เพื่อเริ่มไลฟ์ค่ะ'
+          : 'ไม่สามารถเปิดกล้อง/ไมค์ได้ กรุณาตรวจสอบอุปกรณ์แล้วลองใหม่';
+      setCameraError(msg);
+      showToast(msg);
+    } finally {
+      setStartingLive(false);
+    }
   };
 
   // Exact (x, y) Tap-to-Like Screen Burst (Pastel-Pink & Metallic-Gold Hearts + Mini Pink Tikky icons)
@@ -1345,15 +1582,36 @@ export const PopLiveArena: React.FC<PopLiveArenaProps> = ({
 
   const renderHostVisual = (compact: boolean) => (
     <div className="relative w-full h-full flex flex-col items-center justify-center overflow-hidden bg-gradient-to-b from-[#0E4D34] via-[#123828] to-[#081A12]">
-      {cameraOn ? (
-        <video
-          ref={videoRef}
-          autoPlay
-          playsInline
-          muted
-          style={{ filter: activeBeauty.cssFilter }}
-          className="w-full h-full object-cover scale-x-[-1]"
-        />
+      {activeYoutubeEmbedUrl ? (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="relative w-full h-full bg-black"
+        >
+          <iframe
+            src={activeYoutubeEmbedUrl}
+            title={activeRoom?.title || displayRoomTitle}
+            className="w-full h-full border-0"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+            allowFullScreen
+          />
+          <div className="absolute top-20 left-3 px-2.5 py-1 rounded-full bg-black/65 border border-rose-400/60 text-[10px] font-bold text-rose-100 pointer-events-none">
+            🔴 YouTube Live Embed · {activeRoom?.host_name || hostName}
+          </div>
+        </div>
+      ) : cameraOn ? (
+        <div className="relative w-full h-full">
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            muted
+            style={{ filter: activeBeauty.cssFilter }}
+            className="w-full h-full object-cover scale-x-[-1]"
+          />
+          <div className="absolute top-20 left-3 px-2.5 py-1 rounded-full bg-black/60 border border-emerald-400/60 text-[10px] font-bold text-emerald-200 pointer-events-none">
+            🔴 ไลฟ์สด WebRTC ({rtcStatus === 'connected' ? `เชื่อมต่อแล้ว · ผู้ชม P2P ${rtcPeerCount}` : 'กำลังเตรียมสัญญาณ'})
+          </div>
+        </div>
       ) : remoteHostStream ? (
         <div className="relative w-full h-full">
           <video
@@ -1377,50 +1635,122 @@ export const PopLiveArena: React.FC<PopLiveArenaProps> = ({
           <div className="absolute bottom-8 -right-10 w-56 h-56 rounded-full bg-[#D4AF37]/20 blur-3xl pointer-events-none" />
 
           {/* Animated musical waves / host aura */}
-          <div className="relative flex flex-col items-center">
+          <div className="relative flex flex-col items-center w-full max-w-[300px]">
             <div className="relative">
               <div className="absolute -inset-3 rounded-full bg-gradient-to-tr from-[#FF85CE]/35 via-[#D4AF37]/30 to-emerald-400/25 blur-md animate-pulse" />
               <div
                 className={`relative rounded-full p-1 bg-gradient-to-br from-[#FF85CE] via-[#F6D87E] to-[#D4AF37] shadow-2xl ${
-                  compact ? 'w-20 h-20' : 'w-32 h-32 sm:w-36 sm:h-36'
+                  compact ? 'w-20 h-20' : 'w-28 h-28 sm:w-32 sm:h-32'
                 }`}
               >
                 <div className="w-full h-full rounded-full bg-[#0D2E20] flex items-center justify-center overflow-hidden">
                   <PinkTikkySticker
                     pose={categoryId === 'music' ? 'dance' : categoryId === 'singing' ? 'cheer' : 'hi'}
-                    size={compact ? 72 : 124}
+                    size={compact ? 72 : 108}
                   />
                 </div>
               </div>
             </div>
 
             {!compact && (
-              <div className="mt-4 text-center max-w-[260px]">
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="mt-3 text-center w-full space-y-2"
+              >
                 <p className="text-sm sm:text-base font-extrabold text-white drop-shadow">
                   {displayRoomTitle}
                 </p>
-                <p className="mt-1 text-[11px] text-[#FFE4F2]/90 font-medium">
+                <p className="text-[11px] text-[#FFE4F2]/90 font-medium">
                   {activeCategory.subtitle}
                 </p>
-                <p className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/35 border border-white/15 text-[10.5px] text-[#F6D87E] font-bold">
-                  <span>💗 แตะตรงไหนก็ได้บนหน้าจอเพื่อส่งหัวใจรัวๆ</span>
-                </p>
-                <div className="mt-3">
+
+                {/* Stream Mode Selector (WebRTC Free P2P vs YouTube Live Embed) */}
+                <div className="inline-flex p-1 rounded-full bg-black/45 border border-white/15 gap-1">
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void toggleRealCamera();
-                    }}
-                    className="px-4 py-2 rounded-full bg-gradient-to-r from-[#FF85CE] via-[#F6D87E] to-[#D4AF37] hover:brightness-105 text-[#102E21] text-xs font-black shadow-xl inline-flex items-center gap-1.5 cursor-pointer"
+                    onClick={() => setHostStreamMode('webrtc')}
+                    className={`px-3 py-1 rounded-full text-[10.5px] font-bold transition cursor-pointer ${
+                      hostStreamMode === 'webrtc'
+                        ? 'bg-[#D4AF37] text-[#102E21]'
+                        : 'text-white/80 hover:text-white'
+                    }`}
+                  >
+                    กล้องสด WebRTC
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHostStreamMode('youtube')}
+                    className={`px-3 py-1 rounded-full text-[10.5px] font-bold transition cursor-pointer ${
+                      hostStreamMode === 'youtube'
+                        ? 'bg-rose-500 text-white'
+                        : 'text-white/80 hover:text-white'
+                    }`}
+                  >
+                    YouTube Live
+                  </button>
+                </div>
+
+                {hostStreamMode === 'youtube' && (
+                  <input
+                    type="url"
+                    value={youtubeLiveInput}
+                    onChange={(e) => setYoutubeLiveInput(e.target.value)}
+                    placeholder="วางลิงก์ YouTube Live (เช่น youtu.be/...)"
+                    className="w-full h-9 px-3 rounded-xl bg-black/50 border border-white/25 text-xs text-white placeholder:text-white/55 focus:outline-none focus:border-[#F6D87E]"
+                  />
+                )}
+
+                <div>
+                  <button
+                    type="button"
+                    disabled={startingLive}
+                    onClick={() => void toggleRealCamera()}
+                    className="px-4 py-2 rounded-full bg-gradient-to-r from-[#FF85CE] via-[#F6D87E] to-[#D4AF37] hover:brightness-105 disabled:opacity-60 text-[#102E21] text-xs font-black shadow-xl inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Camera className="w-3.5 h-3.5" />
-                    <span>สแกน 3 มิติ &amp; ขึ้นไลฟ์สดจริง</span>
+                    <span>
+                      {startingLive
+                        ? 'กำลังเปิดกล้อง/ไมค์...'
+                        : hostStreamMode === 'youtube'
+                          ? 'เริ่มไลฟ์สด (YouTube Embed)'
+                          : 'เริ่มไลฟ์สด'}
+                    </span>
                   </button>
                   <p className="mt-1.5 text-[10px] text-emerald-100/80">
-                    🛡️ ป้องกันคลิปรีรัน &amp; OBS · Zero-PII 100% บนเครื่องคุณ
+                    {hostStreamMode === 'youtube'
+                      ? 'เหมาะสำหรับไลฟ์ที่มีผู้ชมจำนวนมาก (ไม่ต้องใช้กล้องเว็บ)'
+                      : 'ขอสิทธิ์กล้อง/ไมค์เฉพาะตอนกดปุ่มเริ่มไลฟ์เท่านั้น (Zero-Cost WebRTC)'}
                   </p>
                 </div>
+
+                {/* Real-time Active Live Rooms Directory */}
+                {liveRooms.length > 0 && (
+                  <div className="pt-2 border-t border-white/15 space-y-1.5 text-left">
+                    <p className="text-[10.5px] font-extrabold text-[#F6D87E] text-center">
+                      🔴 ห้องไลฟ์สดที่กำลังออกอากาศ ({liveRooms.length})
+                    </p>
+                    <div className="max-h-[112px] overflow-y-auto space-y-1 pr-0.5">
+                      {liveRooms.slice(0, 6).map((room) => (
+                        <button
+                          key={room.id}
+                          type="button"
+                          onClick={() => handleJoinLiveRoom(room)}
+                          className="w-full px-2.5 py-1.5 rounded-xl bg-black/45 hover:bg-black/65 border border-[#D4AF37]/40 flex items-center justify-between gap-2 text-left cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-bold text-white truncate">{room.title}</p>
+                            <p className="text-[9.5px] text-emerald-200/85 truncate">
+                              {room.host_name || 'โฮสต์'} · {room.stream_mode === 'youtube' ? 'YouTube Live' : 'WebRTC P2P'}
+                            </p>
+                          </div>
+                          <span className="shrink-0 px-2 py-0.5 rounded-full bg-rose-500 text-white text-[9.5px] font-black">
+                            รับชม
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1745,6 +2075,9 @@ export const PopLiveArena: React.FC<PopLiveArenaProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  if (cameraOn || activeHostRoomIdRef.current) {
+                    stopAnyLiveSession('ปิดไลฟ์สดแล้ว');
+                  }
                   if (onClose) {
                     onClose();
                   } else {

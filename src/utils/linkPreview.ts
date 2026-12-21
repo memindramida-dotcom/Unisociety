@@ -1,4 +1,5 @@
 import type { FeedLinkPreview } from '../types/feed';
+import { extractYouTubeVideoId } from '../components/feed/storiesAndClipsData';
 
 const previewCache = new Map<string, FeedLinkPreview>();
 
@@ -35,27 +36,6 @@ function getDomain(url: URL): string {
   return url.hostname.replace(/^www\./i, '').toLowerCase();
 }
 
-function extractYouTubeId(url: URL): string | null {
-  const host = getDomain(url);
-  if (host === 'youtu.be') {
-    const id = url.pathname.split('/').filter(Boolean)[0];
-    return id && /^[a-zA-Z0-9_-]{6,15}$/.test(id) ? id : null;
-  }
-  if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'music.youtube.com') {
-    const v = url.searchParams.get('v');
-    if (v && /^[a-zA-Z0-9_-]{6,15}$/.test(v)) return v;
-    const parts = url.pathname.split('/').filter(Boolean);
-    if (
-      parts.length >= 2 &&
-      (parts[0] === 'shorts' || parts[0] === 'embed' || parts[0] === 'live') &&
-      /^[a-zA-Z0-9_-]{6,15}$/.test(parts[1])
-    ) {
-      return parts[1];
-    }
-  }
-  return null;
-}
-
 export function isYouTubeEmbedUrl(rawUrl?: string): boolean {
   if (!rawUrl) return false;
   try {
@@ -80,6 +60,8 @@ export function ensureYouTubeEmbedJsApi(rawEmbedUrl: string): string {
     ) {
       return rawEmbedUrl;
     }
+    parsed.protocol = 'https:';
+    parsed.hostname = 'www.youtube-nocookie.com';
     parsed.searchParams.set('enablejsapi', '1');
     parsed.searchParams.set('playsinline', '1');
     if (!parsed.searchParams.has('rel')) {
@@ -111,8 +93,8 @@ export function resolveClientMediaEmbed(rawUrl: string): FeedLinkPreview | null 
   const pathLower = parsed.pathname.toLowerCase();
   const faviconUrl = `${parsed.origin}/favicon.ico`;
 
-  // 1. YouTube (watch, youtu.be, shorts, live, music.youtube)
-  const ytId = extractYouTubeId(parsed);
+  // 1. YouTube (watch, youtu.be, shorts, embed, live, music.youtube, youtube-nocookie)
+  const ytId = extractYouTubeVideoId(parsed.toString());
   if (ytId) {
     return {
       url: parsed.toString(),
@@ -123,7 +105,7 @@ export function resolveClientMediaEmbed(rawUrl: string): FeedLinkPreview | null 
       imageUrl: `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`,
       faviconUrl: 'https://www.youtube.com/favicon.ico',
       mediaType: 'embed',
-      embedUrl: ensureYouTubeEmbedJsApi(`https://www.youtube.com/embed/${ytId}`),
+      embedUrl: ensureYouTubeEmbedJsApi(`https://www.youtube-nocookie.com/embed/${ytId}`),
     };
   }
 

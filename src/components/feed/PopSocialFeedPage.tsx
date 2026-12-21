@@ -20,6 +20,7 @@ import {
   Pin,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Send,
   Share2,
@@ -78,7 +79,24 @@ import { useAppLanguage } from '../../context/AppLanguageContext';
 import { useAiFeaturesEnabled } from '../../utils/aiPreferenceStore';
 import { getStoredPiSession } from '../../utils/piIntegration';
 import { openLoginModal } from '../EntryChoiceModal';
-import { createSupabasePost, isSupabaseConfigured } from '../../lib/supabaseClient';
+import { auth } from '../../firebase';
+import {
+  buildPostPermalink,
+  createSupabasePost,
+  fetchSupabaseFriendships,
+  fetchSupabaseLiveRooms,
+  fetchSupabasePostById,
+  fetchSupabasePosts,
+  fetchSupabaseProfilesByIds,
+  getAcceptedFriendIdsFromRows,
+  isRealAccountUid,
+  isSupabaseConfigured,
+  refreshSupabaseFeedOnDemand,
+  sanitizeMediaUrls,
+  subscribeSupabaseLiveRooms,
+  type SupabaseLiveRoomRecord,
+  type SupabasePostRecord,
+} from '../../lib/supabaseClient';
 import {
   extractFirstUrl,
   fetchUniversalLinkPreview,
@@ -86,6 +104,8 @@ import {
 } from '../../utils/linkPreview';
 import { enrichTrackWithYouTubeVideoId } from '../../utils/youtubeResolver';
 import { AutoPostLinkPreview, LinkPreviewCard } from './LinkPreviewCard';
+import { SectionErrorBoundary } from '../common/SectionErrorBoundary';
+import { copyTextWithFallback } from '../../utils/clipboard';
 import {
   FeedPersonAvatar,
   FeedPostSceneArtwork,
@@ -556,6 +576,7 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
   // Live Stream Viewer & All-Live Modal state
   const [allLiveOpen, setAllLiveOpen] = useState(false);
   const [activeLive, setActiveLive] = useState<LiveStreamer | null>(null);
+  const [supabaseLiveRooms, setSupabaseLiveRooms] = useState<SupabaseLiveRoomRecord[]>([]);
   const [liveBeautyEngineOpen, setLiveBeautyEngineOpen] = useState(false);
   const [liveUltraStudioOpen, setLiveUltraStudioOpen] = useState(false);
   const [popLiveArenaOpen, setPopLiveArenaOpen] = useState(false);
@@ -565,6 +586,43 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
   const [liveChatMessages, setLiveChatMessages] = useState<
     Record<string, Array<{ id: string; author: string; text: string }>>
   >({});
+
+  // Subscribe to Supabase Realtime active `live_rooms` (is_live = true) + tab-focus refresh fallback
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return;
+    let disposed = false;
+    const unsubscribe = subscribeSupabaseLiveRooms((rows) => {
+      if (!disposed) setSupabaseLiveRooms(rows);
+    });
+    const onVisibilityRefresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      void fetchSupabaseLiveRooms({ allowNetwork: true }).then((rows) => {
+        if (!disposed) setSupabaseLiveRooms(rows);
+      });
+    };
+    document.addEventListener('visibilitychange', onVisibilityRefresh);
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', onVisibilityRefresh);
+      unsubscribe();
+    };
+  }, []);
+
+  const combinedLiveStreamers = useMemo<LiveStreamer[]>(() => {
+    const cloudStreamers: LiveStreamer[] = supabaseLiveRooms
+      .filter((r) => r.is_live)
+      .map((room) => ({
+        id: room.id,
+        name: room.host_name || 'สมาชิก UniSociety',
+        avatarVariant: 'milin',
+        title: room.title || 'ถ่ายทอดสดจาก UniSociety',
+        category: room.category || 'Live',
+        viewers: Math.max(0, Number(room.viewer_count ?? 0)),
+        initialChat: [],
+      }));
+    const seen = new Set(cloudStreamers.map((s) => s.id));
+    return [...cloudStreamers, ...LIVE_STREAMERS.filter((s) => !seen.has(s.id))];
+  }, [supabaseLiveRooms]);
 
   // Timeline interactive states
   const [communityPages, setCommunityPages] = useState<CreatorPageItem[]>(() => loadPagesList());
@@ -952,6 +1010,79 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
     };
   }, []);
 
+  const [highlightedPostId, setHighlightedPostId] = useState<string | null>(null);
+  const handledPermalinkRef = useRef<string | null>(null);
+  const fetchedPermalinkRef = useRef<string | null>(null);
+  const isMountedFeedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    isMountedFeedRef.current = true;
+    return () => {
+      isMountedFeedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const targetId = new URLSearchParams(window.location.search).get('post')?.trim();
+    if (!targetId || handledPermalinkRef.current === targetId) return;
+
+    if (!posts.some((p) => p.id === targetId)) {
+      if (isSupabaseConfigured() && fetchedPermalinkRef.current !== targetId) {
+        fetchedPermalinkRef.current = targetId;
+        const viewerUid = resolveActiveViewerUid();
+        let cancelled = false;
+        void (async () => {
+          const friendIds = viewerUid
+            ? getAcceptedFriendIdsFromRows(
+                (await fetchSupabaseFriendships(viewerUid, { allowNetwork: false })).data,
+                viewerUid
+              )
+            : [];
+          const res = await fetchSupabasePostById(targetId, {
+            viewerUserId: viewerUid,
+            friendIds,
+          });
+          if (cancelled || !isMountedFeedRef.current) return;
+          if (res.ok && res.data) {
+            mergeSupabasePostsIntoState([res.data]);
+          }
+        })();
+        return () => {
+          cancelled = true;
+        };
+      }
+      return;
+    }
+
+    handledPermalinkRef.current = targetId;
+    setHighlightedPostId(targetId);
+
+    let clearTimer: number | null = null;
+    const scrollTimer = window.setTimeout(() => {
+      const safeSelector =
+        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? `[data-post-id="${CSS.escape(targetId)}"]`
+          : null;
+      const el = safeSelector
+        ? document.querySelector(safeSelector)
+        : Array.from(document.querySelectorAll('[data-post-id]')).find(
+            (node) => node.getAttribute('data-post-id') === targetId
+          );
+      if (el instanceof HTMLElement) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      clearTimer = window.setTimeout(() => {
+        if (isMountedFeedRef.current) setHighlightedPostId(null);
+      }, 3500);
+    }, 120);
+
+    return () => {
+      window.clearTimeout(scrollTimer);
+      if (clearTimer !== null) window.clearTimeout(clearTimer);
+    };
+  }, [posts]);
+
   const showNotice = (msg: string, durationMs = 2600, keepUndoAction = false) => {
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
@@ -1086,9 +1217,9 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
       Boolean(draftLinkPreview));
 
   // Create & prepend new post live to top of timeline via Single-Page State Update (zero page reload on mobile)
-  const publishDraftPost = () => {
+  const publishDraftPost = (): FeedPost | null => {
     const cleaned = draftText.trim();
-    if (!canPublishPost) return;
+    if (!canPublishPost) return null;
 
     const extractedTags = cleaned
       ? (cleaned.match(/#[\u0E00-\u0E7Fa-zA-Z0-9_]+/g) ?? ['#PopSocial'])
@@ -1192,6 +1323,185 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
         }
       });
     }
+    return newPost;
+  };
+
+  const [isSyncingSupabaseFeed, setIsSyncingSupabaseFeed] = useState(false);
+
+  const mapSupabasePostToFeedPost = (row: SupabasePostRecord): FeedPost => {
+    const createdAtMs = row.created_at ? Date.parse(row.created_at) : Date.now();
+    const safeCreatedAt = Number.isFinite(createdAtMs) ? createdAtMs : Date.now();
+    const hashtags = row.content?.match(/#[\u0E00-\u0E7Fa-zA-Z0-9_]+/g) ?? ['#PopSocial'];
+    const safeMediaUrls = sanitizeMediaUrls(row.media_urls);
+    const mediaItems: FeedMediaItem[] = safeMediaUrls.map((url, idx) => {
+      const isVideo = /\.(?:mp4|webm|mov|m4v)(?:[?#]|$)/i.test(url);
+      return {
+        id: `sb-m-${row.id ?? safeCreatedAt}-${idx}`,
+        kind: isVideo ? 'video' : 'image',
+        url,
+        fileName: isVideo ? `video-${idx + 1}.mp4` : `image-${idx + 1}.jpg`,
+      };
+    });
+    const hasVideo = mediaItems.some((m) => m.kind === 'video');
+    const cleanAuthorName =
+      typeof row.author_name === 'string' && row.author_name.trim() && row.author_name.trim() !== row.author_id
+        ? row.author_name.trim()
+        : 'สมาชิก UniSociety';
+    return {
+      id: row.id || `sb-post-${safeCreatedAt}-${Math.random().toString(36).slice(2, 6)}`,
+      authorId: row.author_id,
+      authorName: cleanAuthorName,
+      authorAvatar: 'ramida',
+      authorAvatarUrl:
+        typeof row.author_avatar_url === 'string' && /^https?:\/\//i.test(row.author_avatar_url)
+          ? row.author_avatar_url
+          : undefined,
+      timeAgo: formatThaiRelativeTime(safeCreatedAt, Date.now()),
+      createdAt: safeCreatedAt,
+      location: '',
+      isFollowing: false,
+      content: row.content || '',
+      hashtags,
+      media: mediaItems.length > 0 ? mediaItems : undefined,
+      mediaType: mediaItems.length > 0 ? (hasVideo ? 'video' : 'image') : undefined,
+      privacy: (row.privacy as PostPrivacySetting | undefined) || 'public',
+      likesCount: 0,
+      likedByMe: false,
+      sharesCount: 0,
+      comments: [],
+      origin: 'feed',
+      publishedToFeed: true,
+    };
+  };
+
+  const hydratePostAuthorProfiles = (rows: SupabasePostRecord[]) => {
+    const authorIds = Array.from(
+      new Set(
+        rows
+          .filter((r) => isRealAccountUid(r.author_id))
+          .map((r) => r.author_id)
+      )
+    );
+    if (authorIds.length === 0 || !isSupabaseConfigured()) return;
+    void fetchSupabaseProfilesByIds(authorIds).then((res) => {
+      if (!isMountedFeedRef.current || !res.ok || res.data.length === 0) return;
+      const byId = new Map(res.data.map((p) => [p.id, p]));
+      setPosts((prev) => {
+        let updated = false;
+        const next = prev.map((post) => {
+          if (!post.authorId) return post;
+          const prof = byId.get(post.authorId);
+          if (!prof) return post;
+          const nextName = prof.display_name || (prof.username ? `@${prof.username}` : '') || post.authorName;
+          const nextAvatar =
+            typeof prof.avatar_url === 'string' && /^https?:\/\//i.test(prof.avatar_url)
+              ? prof.avatar_url
+              : post.authorAvatarUrl;
+          if (nextName === post.authorName && nextAvatar === post.authorAvatarUrl) return post;
+          updated = true;
+          return { ...post, authorName: nextName, authorAvatarUrl: nextAvatar };
+        });
+        return updated ? next : prev;
+      });
+    });
+  };
+
+  const mergeSupabasePostsIntoState = (rows: SupabasePostRecord[]): number => {
+    if (!rows.length) return 0;
+    let addedCount = 0;
+    setPosts((prev) => {
+      const existingById = new Map(prev.map((p) => [p.id, p]));
+      const additions: FeedPost[] = [];
+      let changed = false;
+      for (const row of rows) {
+        const mapped = mapSupabasePostToFeedPost(row);
+        if (!existingById.has(mapped.id)) {
+          existingById.set(mapped.id, mapped);
+          additions.push(mapped);
+          changed = true;
+        }
+      }
+      addedCount = additions.length;
+      if (!changed) return prev;
+      return [...additions, ...prev].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+    });
+    hydratePostAuthorProfiles(rows);
+    return addedCount;
+  };
+
+  const resolveActiveViewerUid = (): string | null => {
+    const piSess = getStoredPiSession();
+    if (piSess?.verified && !piSess.isFallback && isRealAccountUid(piSess.uid)) return piSess.uid;
+    if (auth.currentUser?.uid && isRealAccountUid(auth.currentUser.uid)) return auth.currentUser.uid;
+    if (isRealAccountUid(currentUserId)) return currentUserId;
+    return null;
+  };
+
+  // Local-First: hydrate from Supabase cache on mount (NO network hit for Guest),
+  // and fetch network once ONLY when signed in (rate-limited by 60s cooldown).
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return;
+    const piSess = getStoredPiSession();
+    const signedInNow = Boolean(isCloudSynced || (piSess?.verified && !piSess.isFallback));
+    const viewerUid = resolveActiveViewerUid();
+    let cancelled = false;
+    void (async () => {
+      const friendIds = viewerUid
+        ? getAcceptedFriendIdsFromRows(
+            (await fetchSupabaseFriendships(viewerUid, { allowNetwork: signedInNow })).data,
+            viewerUid
+          )
+        : [];
+      const res = await fetchSupabasePosts(25, {
+        allowNetwork: signedInNow,
+        viewerUserId: viewerUid,
+        friendIds,
+      });
+      if (cancelled || !isMountedFeedRef.current) return;
+      if (res.data.length > 0) {
+        mergeSupabasePostsIntoState(res.data);
+      }
+      if (!res.ok && res.error && signedInNow) {
+        console.warn('[SupabaseFeed] initial fetch error:', res.error);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isCloudSynced]);
+
+  const handleManualSupabaseRefresh = async () => {
+    if (isSyncingSupabaseFeed || !isSupabaseConfigured()) return;
+    setIsSyncingSupabaseFeed(true);
+    try {
+      const viewerUid = resolveActiveViewerUid();
+      const [friendRes, liveRooms] = await Promise.all([
+        viewerUid
+          ? fetchSupabaseFriendships(viewerUid, { allowNetwork: true, forceRefresh: true })
+          : Promise.resolve({ ok: true, data: [], error: null }),
+        fetchSupabaseLiveRooms({ allowNetwork: true, forceRefresh: true }),
+      ]);
+      if (isMountedFeedRef.current) {
+        setSupabaseLiveRooms(liveRooms);
+      }
+      const friendIds = getAcceptedFriendIdsFromRows(friendRes.data, viewerUid);
+      const res = await refreshSupabaseFeedOnDemand(25, viewerUid, friendIds);
+      if (!isMountedFeedRef.current) return;
+      if (!res.ok && res.error) {
+        showNotice(`ไม่สามารถดึงโพสต์จากคลาวด์ได้ (${res.error.code}: ${res.error.message})`, 4500);
+        return;
+      }
+      const added = mergeSupabasePostsIntoState(res.data);
+      if (res.rateLimited) {
+        showNotice('เพิ่งซิงก์โพสต์ล่าสุดไปแล้ว กรุณารอสักครู่ก่อนรีเฟรชอีกครั้งค่ะ');
+      } else if (added > 0) {
+        showNotice(`ดึงโพสต์ใหม่จากคลาวด์สำเร็จ ${added} รายการ ✨`);
+      } else {
+        showNotice('ฟีดเป็นข้อมูลล่าสุดแล้วค่ะ ✨');
+      }
+    } finally {
+      if (isMountedFeedRef.current) setIsSyncingSupabaseFeed(false);
+    }
   };
 
   const handlePublishPost = (e: React.FormEvent) => {
@@ -1203,16 +1513,35 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
       openLoginModal('กรุณาเข้าสู่ระบบด้วย Pi Network หรือบัญชี Google ก่อนโพสต์ข้อความนะคะ');
       return;
     }
-    const draftTextSnapshot = draftText.trim();
-    publishDraftPost();
-    if (draftTextSnapshot && isSupabaseConfigured()) {
-      void createSupabasePost({
-        author_id: currentUserId,
-        author_name: effectiveUser.displayName,
-        author_avatar_url: effectiveUser.avatarUrl,
-        content: draftTextSnapshot,
-        privacy: 'public',
-      });
+    const published = publishDraftPost();
+    if (published && isSupabaseConfigured()) {
+      const realAuthorId =
+        (piSession?.verified && !piSession.isFallback && isRealAccountUid(piSession.uid)
+          ? piSession.uid
+          : null) ||
+        (auth.currentUser?.uid && isRealAccountUid(auth.currentUser.uid)
+          ? auth.currentUser.uid
+          : null) ||
+        currentUserId;
+      const safeHttpsMedia = sanitizeMediaUrls((published.media ?? []).map((m) => m.url));
+      if (isRealAccountUid(realAuthorId)) {
+        void createSupabasePost({
+          id: published.id,
+          author_id: realAuthorId,
+          author_name: effectiveUser.displayName,
+          author_avatar_url: effectiveUser.avatarUrl,
+          content: published.content || '',
+          media_urls: safeHttpsMedia.length > 0 ? safeHttpsMedia : null,
+          privacy: published.privacy || 'public',
+        }).then((res) => {
+          if (!res.ok && res.error) {
+            showNotice(
+              `บันทึกบนเครื่องแล้ว แต่ส่งขึ้น Supabase ไม่สำเร็จ (${res.error.code}: ${res.error.message})`,
+              4500
+            );
+          }
+        });
+      }
     }
   };
 
@@ -1507,12 +1836,11 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
   };
 
   const copyToClipboard = (text: string, noticeMsg: string) => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(text).catch(() => {
-        // Fallback silently if clipboard permission denied in iframe
-      });
-    }
-    showNotice(noticeMsg);
+    void copyTextWithFallback(text).then((copied) => {
+      showNotice(
+        copied ? noticeMsg : 'ไม่สามารถคัดลอกอัตโนมัติได้ กรุณาคัดลอกลิงก์ด้วยตนเอง'
+      );
+    });
   };
 
   // Post Three-Dot Management Handlers
@@ -2131,6 +2459,18 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
                 >
                   <span>✨ ฟิลเตอร์อัตโนมัติ (Auto-Match)</span>
                 </button>
+                {isSupabaseConfigured() && (
+                  <button
+                    type="button"
+                    onClick={() => void handleManualSupabaseRefresh()}
+                    disabled={isSyncingSupabaseFeed}
+                    title="ดึงโพสต์ล่าสุดจาก Supabase ข้ามเครื่อง"
+                    className="min-h-[32px] px-2.5 py-1 rounded-full bg-white/90 hover:bg-[#FDF2F4] border border-[#D4AF37]/60 text-[#1B4332] text-[11px] font-bold inline-flex items-center gap-1 shadow-xs transition cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 text-[#B58922] ${isSyncingSupabaseFeed ? 'animate-spin' : ''}`} />
+                    <span>{isSyncingSupabaseFeed ? 'กำลังซิงก์...' : 'รีเฟรชฟีด'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setAllLiveOpen(true)}
@@ -2142,7 +2482,7 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
             </div>
 
             <div className="flex items-start gap-3.5 sm:gap-4 overflow-x-auto pb-2 pt-0.5 px-0.5">
-              {LIVE_STREAMERS.map((streamer) => (
+              {combinedLiveStreamers.map((streamer) => (
                 <button
                   key={streamer.id}
                   type="button"
@@ -2243,7 +2583,12 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
 
               return (
                 <React.Fragment key={post.id}>
-                  <article className="bg-white/95 rounded-[24px] p-4 sm:p-5 border border-[#EED8DC] shadow-[0_12px_30px_-16px_rgba(27,67,50,0.16)] transition-shadow">
+                  <article
+                    data-post-id={post.id}
+                    className={`bg-white/95 rounded-[24px] p-4 sm:p-5 border border-[#EED8DC] shadow-[0_12px_30px_-16px_rgba(27,67,50,0.16)] transition-shadow${
+                      highlightedPostId === post.id ? ' ring-2 ring-[#D4AF37]' : ''
+                    }`}
+                  >
                   {post.isPinned && (
                     <div className="mb-2 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#FDF2F4] border border-[#D4AF37]/55 text-[11px] font-bold text-[#9C761C]">
                       <Pin className="w-3 h-3 shrink-0" />
@@ -2463,7 +2808,9 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
                         )}
 
                         {/* Universal Link Preview & Auto Media Embed (YouTube, Vimeo, TikTok, Spotify, OG Cards, Direct Video/Audio/Image) */}
-                        <AutoPostLinkPreview linkPreview={post.linkPreview} content={post.content} />
+                        <SectionErrorBoundary sectionName="ตัวอย่างลิงก์" compact>
+                          <AutoPostLinkPreview linkPreview={post.linkPreview} content={post.content} />
+                        </SectionErrorBoundary>
                       </>
                     );
                   })()}
@@ -2989,16 +3336,18 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
               </div>
             )}
             {draftLinkPreview && (
-              <LinkPreviewCard
-                preview={draftLinkPreview}
-                compact
-                onRemove={() => {
-                  const currentUrl = extractFirstUrl(draftText);
-                  setDismissedPreviewUrl(currentUrl || draftLinkPreview.url);
-                  setDraftLinkPreview(null);
-                  setIsLoadingLinkPreview(false);
-                }}
-              />
+              <SectionErrorBoundary sectionName="ตัวอย่างลิงก์" compact>
+                <LinkPreviewCard
+                  preview={draftLinkPreview}
+                  compact
+                  onRemove={() => {
+                    const currentUrl = extractFirstUrl(draftText);
+                    setDismissedPreviewUrl(currentUrl || draftLinkPreview.url);
+                    setDraftLinkPreview(null);
+                    setIsLoadingLinkPreview(false);
+                  }}
+                />
+              </SectionErrorBoundary>
             )}
 
             {/* Multi-Media Upload & Ordered Preview Grid (Max 10 Items per Post) */}
@@ -3752,7 +4101,7 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
             </div>
 
             <div className="mt-3 space-y-2.5 max-h-[60vh] overflow-y-auto">
-              {LIVE_STREAMERS.map((s) => (
+              {combinedLiveStreamers.map((s) => (
                 <button
                   key={s.id}
                   type="button"
@@ -3858,6 +4207,18 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
           >
             <PopLiveArena
               hostName={effectiveUser.displayName}
+              hostUserId={
+                (getStoredPiSession()?.verified && !getStoredPiSession()?.isFallback
+                  ? getStoredPiSession()?.uid
+                  : null) ||
+                auth.currentUser?.uid ||
+                currentUserId
+              }
+              isSignedIn={Boolean(
+                isCloudSynced ||
+                  (getStoredPiSession()?.verified && !getStoredPiSession()?.isFallback) ||
+                  auth.currentUser?.uid
+              )}
               onClose={() => setPopLiveArenaOpen(false)}
             />
           </div>
@@ -4007,7 +4368,16 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => handleConfirmInternalShare('คลิปบอร์ดลิงก์ PopSocial')}
+                onClick={() => {
+                  const link = buildPostPermalink(sharePost.id);
+                  copyToClipboard(link, 'คัดลอกลิงก์โพสต์ถาวรเรียบร้อยแล้ว');
+                  setPosts((prev) =>
+                    prev.map((post) =>
+                      post.id === sharePost.id ? { ...post, sharesCount: post.sharesCount + 1 } : post
+                    )
+                  );
+                  setSharePost(null);
+                }}
                 className="w-full min-h-[46px] px-4 rounded-2xl bg-[#D4AF37] hover:bg-[#C39B28] text-center text-sm font-bold text-white cursor-pointer"
               >
                 คัดลอกลิงก์โพสต์ PopSocial
@@ -4037,7 +4407,7 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
           onUpdatePrivacy={handleUpdatePostPrivacy}
           onCopyLink={(targetPost) =>
             copyToClipboard(
-              `https://unisociety.app/popsocial/post/${targetPost.id}`,
+              buildPostPermalink(targetPost.id),
               'คัดลอกลิงก์โพสต์เรียบร้อยแล้ว'
             )
           }

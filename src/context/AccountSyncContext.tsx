@@ -2693,11 +2693,34 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
       return true;
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      if (msg.includes('popup-closed-by-user') || msg.includes('cancelled-popup-request')) {
+      const errObj = error as { code?: unknown; message?: unknown } | null;
+      const errCode =
+        errObj && typeof errObj.code === 'string' && errObj.code.trim()
+          ? errObj.code.trim()
+          : 'unknown-error';
+      const errMessage =
+        error instanceof Error
+          ? error.message
+          : typeof errObj?.message === 'string'
+            ? errObj.message
+            : String(error);
+      console.error('[GoogleAuth] signInWithGoogle failed:', {
+        code: errCode,
+        message: errMessage,
+        origin: typeof window !== 'undefined' ? window.location.origin : '',
+        raw: error,
+      });
+      if (
+        errCode === 'auth/popup-closed-by-user' ||
+        errCode === 'auth/cancelled-popup-request' ||
+        errMessage.includes('popup-closed-by-user') ||
+        errMessage.includes('cancelled-popup-request')
+      ) {
         return false;
       }
-      setSyncError('ไม่สามารถเข้าสู่ระบบเพื่อซิงก์บัญชีได้ กรุณาลองใหม่อีกครั้ง');
+      setSyncError(
+        `ไม่สามารถเข้าสู่ระบบเพื่อซิงก์บัญชีได้ (${errCode}: ${errMessage})`
+      );
       return false;
     } finally {
       setIsSigningIn(false);

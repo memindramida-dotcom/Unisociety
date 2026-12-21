@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { useFloatingYouTube } from '../../context/FloatingYouTubeContext';
+import { toYouTubeEmbedUrl } from '../../utils/youtubeResolver';
 
 const YouTubeBadgeIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg
@@ -63,7 +64,9 @@ export const FloatingYouTubePlayer: React.FC = () => {
   const displayTitle = activeTrack.title || resolvedTitle || 'YouTube Music';
   const displayArtist = activeTrack.artist || 'YouTube';
   const thumbSrc = !thumbFailed ? resolvedThumbnailUrl || activeTrack.artworkUrl : undefined;
-  const hasEmbeddablePlayer = Boolean(embedUrl && !embedUnavailable);
+  const effectiveEmbedUrl =
+    embedUrl || toYouTubeEmbedUrl(activeTrack.youtubeVideoId || activeTrack.youtubeUrl);
+  const hasEmbeddablePlayer = Boolean(effectiveEmbedUrl && !embedUnavailable);
 
   const statusLine = isResolving
     ? 'กำลังค้นหาวิดีโอบน YouTube...'
@@ -155,7 +158,7 @@ export const FloatingYouTubePlayer: React.FC = () => {
         )}
 
         {/* PERSISTENT YOUTUBE IFRAME SLOT (Never unmounts when switching Mini-Bar <-> PiP Box) */}
-        {hasEmbeddablePlayer && embedUrl && (
+        {hasEmbeddablePlayer && effectiveEmbedUrl && (
           <div
             className={
               isPip
@@ -165,9 +168,9 @@ export const FloatingYouTubePlayer: React.FC = () => {
             aria-hidden={!isPip}
           >
             <iframe
-              key={embedUrl}
+              key={effectiveEmbedUrl}
               ref={iframeRef}
-              src={embedUrl}
+              src={effectiveEmbedUrl}
               onLoad={handleIframeLoad}
               title={`เล่นเพลง ${displayTitle} บน YouTube`}
               className="w-full h-full border-0 block"

@@ -126,10 +126,35 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Static assets & fonts:
-  // - JS/CSS/HTML: Network-First so app updates always appear immediately (offline fallback to cache)
+  // - /assets/* (Vite content-hashed immutable bundles): Cache-First to match Cloudflare immutable headers
+  // - Other JS/CSS/JSON (e.g. sw.js, manifest.json): Network-First so app updates always appear immediately
   // - Images/Fonts: Stale-While-Revalidate for fast loading
   if (isCacheableStaticAsset(url)) {
-    const isCodeAsset = /\.(?:js|mjs|css|json)$/i.test(url.pathname);
+    const isImmutableHashedAsset =
+      url.origin === self.location.origin && url.pathname.startsWith('/assets/');
+    if (isImmutableHashedAsset) {
+      event.respondWith(
+        caches.open(RUNTIME_CACHE).then(async (cache) => {
+          const cached = await cache.match(request);
+          if (cached) {
+            return cached;
+          }
+          try {
+            const networkResp = await fetch(request);
+            if (networkResp && networkResp.ok) {
+              cache.put(request, networkResp.clone()).catch(() => {});
+            }
+            return networkResp;
+          } catch {
+            return new Response('', { status: 504, statusText: 'Offline Asset Unavailable' });
+          }
+        })
+      );
+      return;
+    }
+
+    const isCodeAsset =
+      url.pathname === '/sw.js' || /\.(?:js|mjs|css|json)$/i.test(url.pathname);
     if (isCodeAsset) {
       event.respondWith(
         caches.open(RUNTIME_CACHE).then(async (cache) => {

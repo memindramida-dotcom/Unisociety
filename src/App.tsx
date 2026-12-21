@@ -11,6 +11,7 @@ import { AccessibilityProvider, useAccessibility } from './context/Accessibility
 import { AppLanguageProvider, useAppLanguage } from './context/AppLanguageContext';
 import { AccountSyncProvider, useAccountSync } from './context/AccountSyncContext';
 import { FirebaseErrorBoundary } from './components/common/FirebaseErrorBoundary';
+import { SectionErrorBoundary } from './components/common/SectionErrorBoundary';
 import { UniSocietyHome } from './components/home/UniSocietyHome';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopHeader } from './components/layout/TopHeader';
@@ -48,7 +49,9 @@ import {
   type PiUserSession,
 } from './utils/piIntegration';
 import { updateLiveSystemContext } from './utils/liveSystemContext';
-import { syncSupabaseOnLogin } from './lib/supabaseClient';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth } from './firebase';
+import { isRealAccountUid, syncSupabaseOnLogin } from './lib/supabaseClient';
 
 const NAV_SESSION_STORAGE_KEY = 'unisociety_nav_state_v1';
 const VALID_SCREENS: ReadonlySet<AppScreenId> = new Set<AppScreenId>([
@@ -71,6 +74,10 @@ const VALID_POPSOCIAL_ROUTES: ReadonlySet<PopSocialRouteId> = new Set<PopSocialR
 const readPersistedNavState = (): { screen: AppScreenId; route: PopSocialRouteId } => {
   if (typeof window === 'undefined') return { screen: 'home', route: 'hub' };
   try {
+    const postParam = new URLSearchParams(window.location.search).get('post')?.trim();
+    if (postParam) {
+      return { screen: 'popsocial', route: 'feed' };
+    }
     const raw = window.sessionStorage.getItem(NAV_SESSION_STORAGE_KEY);
     if (!raw) return { screen: 'home', route: 'hub' };
     const parsed = JSON.parse(raw) as { screen?: unknown; route?: unknown };
@@ -116,10 +123,17 @@ const UniSocietyAppShell: React.FC = () => {
   const [welcomeAccepted, setWelcomeAccepted] = useState<boolean>(() => isLegalConsentAccepted());
   const [entryChoiceOpen, setEntryChoiceOpen] = useState<boolean>(false);
   const [loginModalReason, setLoginModalReason] = useState<string | undefined>(undefined);
+  const latestUserRef = React.useRef(effectiveUser);
 
   React.useEffect(() => {
+    latestUserRef.current = effectiveUser;
+  }, [effectiveUser]);
+
+  React.useEffect(() => {
+    let isMounted = true;
     const handleOpenLoginModal = (ev: Event) => {
       const customEv = ev as CustomEvent<{ reason?: string }>;
+      if (!isMounted) return;
       setLoginModalReason(customEv.detail?.reason);
       setEntryChoiceOpen(true);
     };
@@ -127,9 +141,28 @@ const UniSocietyAppShell: React.FC = () => {
     const unsubPi = subscribePiSession(() => {
       // Keep Pi session listener active
     });
+    const unsubFbAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (!isMounted || !fbUser || !isRealAccountUid(fbUser.uid)) return;
+      const latest = latestUserRef.current;
+      void syncSupabaseOnLogin({
+        id: fbUser.uid,
+        username: fbUser.email ? fbUser.email.split('@')[0] : undefined,
+        display_name: fbUser.displayName || latest.displayName,
+        role_title: latest.roleTitle,
+        avatar_url: fbUser.photoURL || latest.avatarUrl,
+        auth_provider: 'google',
+      }).then((res) => {
+        if (!isMounted) return;
+        if (!res.ok && res.error) {
+          console.warn('[SupabaseSync] onAuthStateChanged failed:', res.error);
+        }
+      });
+    });
     return () => {
+      isMounted = false;
       window.removeEventListener(OPEN_LOGIN_MODAL_EVENT, handleOpenLoginModal);
       unsubPi();
+      unsubFbAuth();
     };
   }, []);
 
@@ -139,14 +172,21 @@ const UniSocietyAppShell: React.FC = () => {
     setWelcomeAccepted(true);
     updateLiveSystemContext({ kycStatus: 'verified' });
     void syncPublicProfileNow();
-    void syncSupabaseOnLogin({
-      id: session.uid,
-      username: session.username,
-      display_name: `@${session.username}`,
-      role_title: effectiveUser.roleTitle,
-      avatar_url: effectiveUser.avatarUrl,
-      auth_provider: 'pi_network',
-    });
+    if (session.verified && !session.isFallback && isRealAccountUid(session.uid)) {
+      const latest = latestUserRef.current;
+      void syncSupabaseOnLogin({
+        id: session.uid,
+        username: session.username,
+        display_name: `@${session.username}`,
+        role_title: latest.roleTitle,
+        avatar_url: latest.avatarUrl,
+        auth_provider: 'pi_network',
+      }).then((res) => {
+        if (!res.ok && res.error) {
+          console.warn('[SupabaseSync] Pi login sync failed:', res.error);
+        }
+      });
+    }
   };
 
   const handleGoogleEntrySuccess = () => {
@@ -154,13 +194,22 @@ const UniSocietyAppShell: React.FC = () => {
     setLoginModalReason(undefined);
     setWelcomeAccepted(true);
     void syncPublicProfileNow();
-    void syncSupabaseOnLogin({
-      id: effectiveUser.displayName || 'google-user',
-      display_name: effectiveUser.displayName,
-      role_title: effectiveUser.roleTitle,
-      avatar_url: effectiveUser.avatarUrl,
-      auth_provider: 'google',
-    });
+    const fbUser = auth.currentUser;
+    if (fbUser && isRealAccountUid(fbUser.uid)) {
+      const latest = latestUserRef.current;
+      void syncSupabaseOnLogin({
+        id: fbUser.uid,
+        username: fbUser.email ? fbUser.email.split('@')[0] : undefined,
+        display_name: fbUser.displayName || latest.displayName,
+        role_title: latest.roleTitle,
+        avatar_url: fbUser.photoURL || latest.avatarUrl,
+        auth_provider: 'google',
+      }).then((res) => {
+        if (!res.ok && res.error) {
+          console.warn('[SupabaseSync] Google login sync failed:', res.error);
+        }
+      });
+    }
   };
 
   const prevNavKeyRef = React.useRef<string>(`${activeScreen}:${activeRoute}`);
@@ -356,31 +405,35 @@ const UniSocietyAppShell: React.FC = () => {
           {/* Primary Viewport Column */}
           <div className="flex-1 min-w-0 flex flex-col">
             {isOnPopSocialFeed ? (
-              <PopSocialFeedPage
-                user={effectiveUser}
-                onNavigateRoute={(route) => handleNavigatePopSocial(route)}
-                onOpenProfile={handleOpenProfileTarget}
-                onOpenPagesAndGroups={(pageId) =>
-                  setPagesAndGroupsModal({ open: true, pageId: pageId ?? null })
-                }
-                onBackToHub={() => handleNavigatePopSocial('hub')}
-                onBackToHome={handleBackToHome}
-              />
+              <SectionErrorBoundary sectionName="หน้าฟีด PopSocial">
+                <PopSocialFeedPage
+                  user={effectiveUser}
+                  onNavigateRoute={(route) => handleNavigatePopSocial(route)}
+                  onOpenProfile={handleOpenProfileTarget}
+                  onOpenPagesAndGroups={(pageId) =>
+                    setPagesAndGroupsModal({ open: true, pageId: pageId ?? null })
+                  }
+                  onBackToHub={() => handleNavigatePopSocial('hub')}
+                  onBackToHome={handleBackToHome}
+                />
+              </SectionErrorBoundary>
             ) : isOnPopSocialNews ? (
               <PopSocialNewsPage
                 user={effectiveUser}
                 onBackToHub={() => handleNavigatePopSocial('hub')}
               />
             ) : isOnPopSocialProfile ? (
-              <PopSocialProfilePage
-                user={effectiveUser}
-                profileTarget={profileTarget}
-                onSelectProfileTarget={setProfileTarget}
-                onNavigateRoute={(route) => handleNavigatePopSocial(route)}
-                onBackToHub={() => handleNavigatePopSocial('hub')}
-                onBackToHome={handleBackToHome}
-                onOpenLegal={() => handleOpenLegal('privacy')}
-              />
+              <SectionErrorBoundary sectionName="หน้าโปรไฟล์ PopSocial">
+                <PopSocialProfilePage
+                  user={effectiveUser}
+                  profileTarget={profileTarget}
+                  onSelectProfileTarget={setProfileTarget}
+                  onNavigateRoute={(route) => handleNavigatePopSocial(route)}
+                  onBackToHub={() => handleNavigatePopSocial('hub')}
+                  onBackToHome={handleBackToHome}
+                  onOpenLegal={() => handleOpenLegal('privacy')}
+                />
+              </SectionErrorBoundary>
             ) : (
               <>
                 <TopHeader

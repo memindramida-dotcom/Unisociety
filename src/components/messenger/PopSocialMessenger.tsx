@@ -117,6 +117,7 @@ import {
 } from '../../utils/p2pRelayPool';
 import { enqueueDtnBundle } from '../../utils/dtnBlackBox';
 import { updateLiveSystemContext } from '../../utils/liveSystemContext';
+import { copyTextWithFallback } from '../../utils/clipboard';
 
 interface PopSocialMessengerProps {
   isOpen: boolean;
@@ -772,6 +773,7 @@ export const PopSocialMessenger: React.FC<PopSocialMessengerProps> = ({
 
   // Real-Time WebSocket + WebRTC Call refs/state for cross-device Messenger chats & Voice/Video calls
   const messengerWsRef = useRef<RealtimeRoomClient | null>(null);
+  const messengerWsConnectedRef = useRef<boolean>(false);
   const callLocalStreamRef = useRef<MediaStream | null>(null);
   const [callLocalStream, setCallLocalStream] = useState<MediaStream | null>(null);
   const [callRemoteStream, setCallRemoteStream] = useState<MediaStream | null>(null);
@@ -780,6 +782,7 @@ export const PopSocialMessenger: React.FC<PopSocialMessengerProps> = ({
   // Connect active human chat room to real WebSocket Signaling Hub
   useEffect(() => {
     if (!isOpen || !activeChatId || activeChatId === 'chat_ai_tikky') {
+      messengerWsConnectedRef.current = false;
       messengerWsRef.current?.dispose();
       messengerWsRef.current = null;
       return;
@@ -790,6 +793,9 @@ export const PopSocialMessenger: React.FC<PopSocialMessengerProps> = ({
       displayName: currentUserName,
       role: 'participant',
       callbacks: {
+        onConnectionChange: (connected) => {
+          messengerWsConnectedRef.current = connected;
+        },
         onChatMessage: (entry) => {
           if (seenWsChatIdsRef.current.has(entry.id)) return;
           seenWsChatIdsRef.current.add(entry.id);
@@ -837,6 +843,7 @@ export const PopSocialMessenger: React.FC<PopSocialMessengerProps> = ({
     client.connect();
 
     return () => {
+      messengerWsConnectedRef.current = false;
       client.dispose();
       if (messengerWsRef.current === client) {
         messengerWsRef.current = null;
@@ -1085,15 +1092,19 @@ export const PopSocialMessenger: React.FC<PopSocialMessengerProps> = ({
       [chatId]: [...(prev[chatId] || []), msg],
     }));
 
-    // Broadcast human chat messages live over WebSocket (or queue in Aerospace DTN Black Box if offline)
+    // Broadcast human chat messages live over WebSocket (or queue in Aerospace DTN Black Box when offline or signaling host is unavailable)
     if (chatId !== 'chat_ai_tikky' && msg.sender === 'me' && msg.kind === 'text' && msg.text) {
       seenWsChatIdsRef.current.add(msg.id);
-      const sentWs = messengerWsRef.current?.sendChatMessage(msg.text, 'text', undefined, msg.id);
-      if (!sentWs && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const sentWs = messengerWsConnectedRef.current
+        ? messengerWsRef.current?.sendChatMessage(msg.text, 'text', undefined, msg.id)
+        : false;
+      if (!sentWs) {
         void enqueueDtnBundle({
           kind: 'message',
           data: { chatId, text: msg.text, sender: currentUserName },
           idempotencyKey: msg.id,
+        }).catch((err) => {
+          console.warn('[MessengerDTN] enqueue failed:', err);
         });
       }
     }
@@ -1281,13 +1292,19 @@ export const PopSocialMessenger: React.FC<PopSocialMessengerProps> = ({
   };
 
   const handleCopyGroupInviteLink = (group: MessengerContact) => {
-    const inviteUrl = `https://unisociety.app/popsocial/invite/${group.id}`;
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      navigator.clipboard.writeText(inviteUrl).catch(() => {
-        // fallback ignored in restricted iframe
-      });
-    }
-    flashToast(`🔗 คัดลอกลิงก์เชิญเข้ากลุ่ม "${group.name}" เรียบร้อยแล้ว`, 3200);
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : 'https://unisociety.app';
+    const inviteUrl = `${origin}/popsocial/invite/${encodeURIComponent(group.id)}`;
+    void copyTextWithFallback(inviteUrl).then((copied) => {
+      flashToast(
+        copied
+          ? `🔗 คัดลอกลิงก์เชิญเข้ากลุ่ม "${group.name}" เรียบร้อยแล้ว`
+          : 'ไม่สามารถคัดลอกลิงก์เชิญอัตโนมัติได้ กรุณาคัดลอกด้วยตนเอง',
+        3200
+      );
+    });
   };
 
   const handleLeaveGroupConfirmed = () => {
@@ -3946,14 +3963,18 @@ export const PopSocialMessenger: React.FC<PopSocialMessengerProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            try {
-                              navigator.clipboard?.writeText(
-                                `https://unisociety.app/messenger/${encodeURIComponent(currentUserName)}`
+                            const origin =
+                              typeof window !== 'undefined' && window.location?.origin
+                                ? window.location.origin
+                                : 'https://unisociety.app';
+                            const qrUrl = `${origin}/messenger/${encodeURIComponent(currentUserName)}`;
+                            void copyTextWithFallback(qrUrl).then((copied) => {
+                              flashToast(
+                                copied
+                                  ? 'คัดลอกลิงก์คิวอาร์โค้ดแล้ว'
+                                  : 'ไม่สามารถคัดลอกลิงก์อัตโนมัติได้ กรุณาคัดลอกด้วยตนเอง'
                               );
-                            } catch {
-                              // ignore
-                            }
-                            flashToast('คัดลอกลิงก์คิวอาร์โค้ดแล้ว');
+                            });
                           }}
                           className="w-full py-2 rounded-xl bg-[#0E4D34] text-[#F6D87E] text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
                         >

@@ -15,6 +15,7 @@ import {
   buildYouTubeEmbedUrl,
   getCachedYouTubeVideoId,
   resolveTrackYouTubeVideoId,
+  toYouTubeEmbedUrl,
 } from '../utils/youtubeResolver';
 import {
   claimAudioForFloatingYouTube,
@@ -142,10 +143,12 @@ export const FloatingYouTubeProvider: React.FC<{ children: React.ReactNode }> = 
       const eventName = typeof payload.event === 'string' ? payload.event : '';
       if (eventName === 'onError') {
         const code = typeof payload.info === 'number' ? payload.info : 0;
-        // 2 = invalid param, 5 = HTML5 error, 100 = not found, 101/150 = embed disabled by owner
-        if (code === 2 || code === 5 || code === 100 || code === 101 || code === 150) {
+        // 100 = not found/private, 101/150 = embed disabled by video owner
+        if (code === 100 || code === 101 || code === 150) {
           setEmbedUnavailable(true);
           setIsPlaying(false);
+          setIsBuffering(false);
+        } else if (code === 2 || code === 5) {
           setIsBuffering(false);
         }
         return;
@@ -222,6 +225,9 @@ export const FloatingYouTubeProvider: React.FC<{ children: React.ReactNode }> = 
 
       const fallbackMeta = resolveMusicYouTubeUrl(track);
       const cachedId = getCachedYouTubeVideoId(track);
+      const directEmbedUrl = cachedId
+        ? buildYouTubeEmbedUrl(cachedId)
+        : toYouTubeEmbedUrl(track.youtubeUrl || track.youtubeVideoId);
 
       setActiveTrack(track);
       setWatchUrl(fallbackMeta.href);
@@ -229,12 +235,15 @@ export const FloatingYouTubeProvider: React.FC<{ children: React.ReactNode }> = 
       setResolvedThumbnailUrl(track.artworkUrl || null);
       setEmbedUnavailable(false);
 
-      if (cachedId) {
-        setVideoId(cachedId);
-        setEmbedUrl(buildYouTubeEmbedUrl(cachedId));
-        setWatchUrl(`https://www.youtube.com/watch?v=${cachedId}`);
+      if (cachedId || directEmbedUrl) {
+        setVideoId(cachedId || null);
+        setEmbedUrl(directEmbedUrl);
+        setWatchUrl(
+          cachedId ? `https://www.youtube.com/watch?v=${cachedId}` : fallbackMeta.href
+        );
         setResolvedThumbnailUrl(
-          track.artworkUrl || `https://i.ytimg.com/vi/${cachedId}/hqdefault.jpg`
+          track.artworkUrl ||
+            (cachedId ? `https://i.ytimg.com/vi/${cachedId}/hqdefault.jpg` : null)
         );
         setIsResolving(false);
         setIsBuffering(true);
