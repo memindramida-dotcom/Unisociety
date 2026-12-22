@@ -13,6 +13,7 @@ import {
 } from '../components/feed/storiesAndClipsData';
 import {
   buildYouTubeEmbedUrl,
+  formatYouTubePlayerError,
   getCachedYouTubeVideoId,
   resolveTrackYouTubeVideoId,
   toYouTubeEmbedUrl,
@@ -34,6 +35,7 @@ interface FloatingYouTubeContextValue {
   resolvedThumbnailUrl: string | null;
   isResolving: boolean;
   embedUnavailable: boolean;
+  embedErrorReason: string | null;
   mode: FloatingYouTubeMode;
   isPlaying: boolean;
   isBuffering: boolean;
@@ -44,6 +46,7 @@ interface FloatingYouTubeContextValue {
   setMode: (nextMode: FloatingYouTubeMode) => void;
   closePlayer: () => void;
   handleIframeLoad: () => void;
+  retryStandardHost: () => void;
   prepareSafeExternalOpen: () => void;
 }
 
@@ -71,6 +74,7 @@ export const FloatingYouTubeProvider: React.FC<{ children: React.ReactNode }> = 
   const [resolvedThumbnailUrl, setResolvedThumbnailUrl] = useState<string | null>(null);
   const [isResolving, setIsResolving] = useState<boolean>(false);
   const [embedUnavailable, setEmbedUnavailable] = useState<boolean>(false);
+  const [embedErrorReason, setEmbedErrorReason] = useState<string | null>(null);
   const [mode, setModeState] = useState<FloatingYouTubeMode>(getDefaultPlayerMode);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [isBuffering, setIsBuffering] = useState<boolean>(false);
@@ -80,10 +84,28 @@ export const FloatingYouTubeProvider: React.FC<{ children: React.ReactNode }> = 
   const isPlayingRef = useRef<boolean>(false);
   const isResolvingRef = useRef<boolean>(false);
   const hasActiveTrackRef = useRef<boolean>(false);
+  const embedUrlRef = useRef<string | null>(null);
+  const videoIdRef = useRef<string | null>(null);
+  const retriedStandardHostForRef = useRef<string | null>(null);
 
   isPlayingRef.current = isPlaying;
   isResolvingRef.current = isResolving;
   hasActiveTrackRef.current = Boolean(activeTrack);
+  embedUrlRef.current = embedUrl;
+  videoIdRef.current = videoId;
+
+  const getIframeTargetOrigin = useCallback((): string => {
+    const currentUrl = embedUrlRef.current;
+    if (currentUrl) {
+      try {
+        const origin = new URL(currentUrl).origin;
+        if (YOUTUBE_ALLOWED_ORIGINS.has(origin)) return origin;
+      } catch {
+        // Fall through to default nocookie origin
+      }
+    }
+    return 'https://www.youtube-nocookie.com';
+  }, []);
 
   const sendYouTubeCommand = useCallback(
     (func: 'playVideo' | 'pauseVideo' | 'stopVideo' | 'mute' | 'unMute') => {
@@ -92,13 +114,13 @@ export const FloatingYouTubeProvider: React.FC<{ children: React.ReactNode }> = 
       try {
         win.postMessage(
           JSON.stringify({ event: 'command', func, args: [] }),
-          'https://www.youtube.com'
+          getIframeTargetOrigin()
         );
       } catch {
         // Ignore cross-origin postMessage errors before iframe is ready
       }
     },
-    []
+    [getIframeTargetOrigin]
   );
 
   const pausePlayer = useCallback(() => {
@@ -143,12 +165,30 @@ export const FloatingYouTubeProvider: React.FC<{ children: React.ReactNode }> = 
       const eventName = typeof payload.event === 'string' ? payload.event : '';
       if (eventName === 'onError') {
         const code = typeof payload.info === 'number' ? payload.info : 0;
-        // 100 = not found/private, 101/150 = embed disabled by video owner
-        if (code === 100 || code === 101 || code === 150) {
+        const currentVid = videoIdRef.current;
+        const currentEmbed = embedUrlRef.current || '';
+        const isOnNoCookie = currentEmbed.includes('youtube-nocookie.com');
+        // On mobile WebViews (e.g., Pi Browser), error 153 / 5 on nocookie can succeed via www.youtube.com
+        if (
+          (code === 153 || code === 5) &&
+          currentVid &&
+          isOnNoCookie &&
+          retriedStandardHostForRef.current !== currentVid
+        ) {
+          retriedStandardHostForRef.current = currentVid;
+          setEmbedUrl(buildYouTubeEmbedUrl(currentVid, { useStandardHost: true }));
+          setEmbedUnavailable(false);
+          setEmbedErrorReason(null);
+          setIsBuffering(true);
+          return;
+        }
+        // 2 = invalid param, 5 = HTML5 error, 100 = not found/private, 101/150 = embed disabled, 153 = referrer/embed blocked
+        setEmbedErrorReason(formatYouTubePlayerError(code));
+        if (code === 100 || code === 101 || code === 150 || code === 153 || code === 2 || code === 5) {
           setEmbedUnavailable(true);
           setIsPlaying(false);
           setIsBuffering(false);
-        } else if (code === 2 || code === 5) {
+        } else {
           setIsBuffering(false);
         }
         return;
@@ -173,6 +213,8 @@ export const FloatingYouTubeProvider: React.FC<{ children: React.ReactNode }> = 
       if (playerState === 1) {
         // Playing — ensure all in-app preview audio & unmuted videos stay paused
         claimAudioForFloatingYouTube();
+        setEmbedUnavailable(false);
+        setEmbedErrorReason(null);
         setIsPlaying(true);
         setIsBuffering(false);
       } else if (playerState === 2 || playerState === 0) {
@@ -192,22 +234,34 @@ export const FloatingYouTubeProvider: React.FC<{ children: React.ReactNode }> = 
   const handleIframeLoad = useCallback(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
+    const targetOrigin = getIframeTargetOrigin();
     try {
       win.postMessage(
         JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }),
-        'https://www.youtube.com'
+        targetOrigin
       );
       win.postMessage(
         JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onStateChange'] }),
-        'https://www.youtube.com'
+        targetOrigin
       );
       win.postMessage(
         JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onError'] }),
-        'https://www.youtube.com'
+        targetOrigin
       );
     } catch {
       // Ignore postMessage handshake errors
     }
+  }, [getIframeTargetOrigin]);
+
+  const retryStandardHost = useCallback(() => {
+    const currentVid = videoIdRef.current;
+    if (!currentVid) return;
+    retriedStandardHostForRef.current = currentVid;
+    setEmbedUnavailable(false);
+    setEmbedErrorReason(null);
+    setEmbedUrl(buildYouTubeEmbedUrl(currentVid, { useStandardHost: true }));
+    setIsBuffering(true);
+    setIsPlaying(true);
   }, []);
 
   const openTrack = useCallback(
@@ -234,6 +288,8 @@ export const FloatingYouTubeProvider: React.FC<{ children: React.ReactNode }> = 
       setResolvedTitle(null);
       setResolvedThumbnailUrl(track.artworkUrl || null);
       setEmbedUnavailable(false);
+      setEmbedErrorReason(null);
+      retriedStandardHostForRef.current = null;
 
       if (cachedId || directEmbedUrl) {
         setVideoId(cachedId || null);
@@ -251,7 +307,7 @@ export const FloatingYouTubeProvider: React.FC<{ children: React.ReactNode }> = 
         return;
       }
 
-      // Resolve real embeddable YouTube Video ID via server resolver
+      // Resolve real embeddable YouTube Video ID
       setVideoId(null);
       setEmbedUrl(null);
       setIsResolving(true);
@@ -273,12 +329,17 @@ export const FloatingYouTubeProvider: React.FC<{ children: React.ReactNode }> = 
           setVideoId(result.videoId);
           setEmbedUrl(result.embedUrl);
           setEmbedUnavailable(false);
+          setEmbedErrorReason(null);
           setIsPlaying(true);
           setIsBuffering(true);
         } else {
           setVideoId(null);
           setEmbedUrl(null);
           setEmbedUnavailable(true);
+          setEmbedErrorReason(
+            result.errorMessage ||
+              'ไม่สามารถฝังเล่นเพลงนี้ในหน้าแอปได้ กรุณากดเปิดฟังบน YouTube ค่ะ'
+          );
           setIsPlaying(false);
           setIsBuffering(false);
         }
@@ -333,6 +394,8 @@ export const FloatingYouTubeProvider: React.FC<{ children: React.ReactNode }> = 
     setResolvedThumbnailUrl(null);
     setIsResolving(false);
     setEmbedUnavailable(false);
+    setEmbedErrorReason(null);
+    retriedStandardHostForRef.current = null;
     setIsPlaying(false);
     setIsBuffering(false);
 
@@ -368,6 +431,7 @@ export const FloatingYouTubeProvider: React.FC<{ children: React.ReactNode }> = 
       resolvedThumbnailUrl,
       isResolving,
       embedUnavailable,
+      embedErrorReason,
       mode,
       isPlaying,
       isBuffering,
@@ -378,6 +442,7 @@ export const FloatingYouTubeProvider: React.FC<{ children: React.ReactNode }> = 
       setMode,
       closePlayer,
       handleIframeLoad,
+      retryStandardHost,
       prepareSafeExternalOpen,
     }),
     [
@@ -389,6 +454,7 @@ export const FloatingYouTubeProvider: React.FC<{ children: React.ReactNode }> = 
       resolvedThumbnailUrl,
       isResolving,
       embedUnavailable,
+      embedErrorReason,
       mode,
       isPlaying,
       isBuffering,
@@ -398,6 +464,7 @@ export const FloatingYouTubeProvider: React.FC<{ children: React.ReactNode }> = 
       setMode,
       closePlayer,
       handleIframeLoad,
+      retryStandardHost,
       prepareSafeExternalOpen,
     ]
   );

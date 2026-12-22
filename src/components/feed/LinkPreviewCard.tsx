@@ -11,6 +11,7 @@ import {
 } from '../../utils/linkPreview';
 import { useAppLanguage } from '../../context/AppLanguageContext';
 import { extractYouTubeVideoId } from './storiesAndClipsData';
+import { formatYouTubePlayerError } from '../../utils/youtubeResolver';
 import {
   claimGlobalMediaFocus,
   registerGlobalMediaController,
@@ -21,6 +22,21 @@ const YOUTUBE_MESSAGE_ORIGINS = new Set([
   'https://www.youtube.com',
   'https://www.youtube-nocookie.com',
 ]);
+
+function formatDirectMediaError(code?: number | null): string {
+  switch (code) {
+    case 1:
+      return 'การโหลดสื่อถูกยกเลิกก่อนเล่นเสร็จ (MEDIA_ERR_ABORTED)';
+    case 2:
+      return 'เครือข่ายขัดข้องระหว่างโหลดไฟล์สื่อ (MEDIA_ERR_NETWORK)';
+    case 3:
+      return 'เบราว์เซอร์ถอดรหัสไฟล์สื่อนี้ไม่ได้ (MEDIA_ERR_DECODE)';
+    case 4:
+      return 'ไม่รองรับรูปแบบไฟล์หรือลิงก์สื่อนี้ในเบราว์เซอร์ (MEDIA_ERR_SRC_NOT_SUPPORTED)';
+    default:
+      return 'ไม่สามารถเล่นไฟล์สื่อนี้ในหน้าเว็บได้ กรุณากดเปิดลิงก์ต้นฉบับด้านล่างค่ะ';
+  }
+}
 
 interface LinkPreviewCardProps {
   preview: FeedLinkPreview;
@@ -38,6 +54,9 @@ export const LinkPreviewCard: React.FC<LinkPreviewCardProps> = ({
   const [imageFailed, setImageFailed] = useState(false);
   const [faviconFailed, setFaviconFailed] = useState(false);
   const [iframeActivated, setIframeActivated] = useState(false);
+  const [useStandardYouTubeHost, setUseStandardYouTubeHost] = useState(false);
+  const [youtubeErrorReason, setYoutubeErrorReason] = useState<string | null>(null);
+  const [directMediaError, setDirectMediaError] = useState<string | null>(null);
 
   const embedContainerRef = useRef<HTMLDivElement | null>(null);
   const youtubeIframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -52,8 +71,10 @@ export const LinkPreviewCard: React.FC<LinkPreviewCardProps> = ({
 
   const normalizedEmbedUrl = useMemo(() => {
     if (!preview.embedUrl) return undefined;
-    return isYouTubeEmbed ? ensureYouTubeEmbedJsApi(preview.embedUrl) : preview.embedUrl;
-  }, [isYouTubeEmbed, preview.embedUrl]);
+    return isYouTubeEmbed
+      ? ensureYouTubeEmbedJsApi(preview.embedUrl, { useStandardHost: useStandardYouTubeHost })
+      : preview.embedUrl;
+  }, [isYouTubeEmbed, preview.embedUrl, useStandardYouTubeHost]);
 
   const activeYouTubeSrc = useMemo(() => {
     if (!isYouTubeEmbed || !normalizedEmbedUrl) return normalizedEmbedUrl;
@@ -122,6 +143,14 @@ export const LinkPreviewCard: React.FC<LinkPreviewCardProps> = ({
         }),
         youtubeTargetOrigin
       );
+      win.postMessage(
+        JSON.stringify({
+          event: 'command',
+          func: 'addEventListener',
+          args: ['onError'],
+        }),
+        youtubeTargetOrigin
+      );
     } catch {
       // Ignore cross-origin handshake errors
     }
@@ -131,12 +160,15 @@ export const LinkPreviewCard: React.FC<LinkPreviewCardProps> = ({
     setImageFailed(false);
     setFaviconFailed(false);
     setIframeActivated(false);
+    setUseStandardYouTubeHost(false);
+    setYoutubeErrorReason(null);
+    setDirectMediaError(null);
   }, [preview.url, preview.embedUrl, preview.imageUrl, preview.faviconUrl]);
 
   // 1. YouTube Embed Lifecycle:
   //    - Register with Global Single-Audio Manager (so any other post/PopClip/route switch pauses this iframe)
   //    - IntersectionObserver auto-pauses immediately whenever visibility drops below 50%
-  //    - Listen to YouTube IFrame API postMessage state changes + iframe click-focus to claim Global Audio Focus
+  //    - Listen to YouTube IFrame API postMessage state changes + error codes + iframe click-focus to claim Global Audio Focus
   useEffect(() => {
     if (!isYouTubeEmbed) return;
 
@@ -164,6 +196,18 @@ export const LinkPreviewCard: React.FC<LinkPreviewCardProps> = ({
         info?: number | { playerState?: number };
       };
 
+      if (msg.event === 'onError') {
+        const code = typeof msg.info === 'number' ? msg.info : 0;
+        if ((code === 153 || code === 5) && !useStandardYouTubeHost) {
+          setUseStandardYouTubeHost(true);
+          setYoutubeErrorReason(null);
+          return;
+        }
+        setYoutubeErrorReason(formatYouTubePlayerError(code));
+        releaseGlobalMediaFocus(ytMediaId);
+        return;
+      }
+
       let playerState: number | undefined;
       if (msg.event === 'onStateChange' && typeof msg.info === 'number') {
         playerState = msg.info;
@@ -177,6 +221,7 @@ export const LinkPreviewCard: React.FC<LinkPreviewCardProps> = ({
       }
 
       if (playerState === 1 || playerState === 3) {
+        setYoutubeErrorReason(null);
         // Playing or Buffering: enforce visibility guard & claim Global Single-Audio Focus
         if (!isVisibleEnoughRef.current) {
           pauseYouTubeIframe();
@@ -232,7 +277,7 @@ export const LinkPreviewCard: React.FC<LinkPreviewCardProps> = ({
       window.removeEventListener('blur', handleWindowBlur);
       observer?.disconnect();
     };
-  }, [isYouTubeEmbed, ytMediaId, pauseYouTubeIframe]);
+  }, [isYouTubeEmbed, ytMediaId, pauseYouTubeIframe, useStandardYouTubeHost]);
 
   // 2. Direct <video> / <audio> Preview Lifecycle:
   //    - Auto-pause when scrolled < 50% visible & enforce Global Single-Audio Focus
@@ -316,7 +361,7 @@ export const LinkPreviewCard: React.FC<LinkPreviewCardProps> = ({
             onTouchStart={() => {
               isPointerOverEmbedRef.current = true;
             }}
-            className={`w-full bg-black ${
+            className={`relative w-full bg-black ${
               isCompactAudioEmbed
                 ? 'h-[152px]'
                 : isVerticalEmbed
@@ -324,10 +369,40 @@ export const LinkPreviewCard: React.FC<LinkPreviewCardProps> = ({
                   : 'aspect-video'
             }`}
           >
-            {isYouTubeEmbed && !iframeActivated ? (
+            {isYouTubeEmbed && youtubeErrorReason ? (
+              <div className="w-full h-full flex flex-col items-center justify-center gap-2.5 p-4 text-center bg-gradient-to-br from-[#143728] to-[#0B1F16] text-white">
+                <p className="text-xs sm:text-sm font-bold text-[#F5DC8E] max-w-md leading-relaxed">
+                  {youtubeErrorReason}
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {!useStandardYouTubeHost && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUseStandardYouTubeHost(true);
+                        setYoutubeErrorReason(null);
+                      }}
+                      className="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white/25 border border-[#D4AF37]/60 text-xs font-bold text-[#F5DC8E] cursor-pointer transition-colors"
+                    >
+                      ลองเล่นโหมดมาตรฐาน (youtube.com)
+                    </button>
+                  )}
+                  <a
+                    href={preview.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#D4AF37] text-[#143728] text-xs font-bold hover:brightness-105 transition-all"
+                  >
+                    <span>เปิดดูบน YouTube</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              </div>
+            ) : isYouTubeEmbed && !iframeActivated ? (
               <button
                 type="button"
                 onClick={() => {
+                  setYoutubeErrorReason(null);
                   claimGlobalMediaFocus(ytMediaId);
                   setIframeActivated(true);
                 }}
@@ -359,9 +434,14 @@ export const LinkPreviewCard: React.FC<LinkPreviewCardProps> = ({
                 className="w-full h-full border-0 block"
                 loading="lazy"
                 onLoad={isYouTubeEmbed ? sendYouTubeListeningHandshake : undefined}
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                onError={() => {
+                  if (isYouTubeEmbed) {
+                    setYoutubeErrorReason('ไม่สามารถโหลดกรอบวิดีโอ YouTube ได้ในเบราว์เซอร์นี้ (IFRAME_LOAD_ERROR)');
+                  }
+                }}
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
                 allowFullScreen
-                sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
+                sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox"
                 referrerPolicy="strict-origin-when-cross-origin"
               />
             )}
@@ -370,23 +450,43 @@ export const LinkPreviewCard: React.FC<LinkPreviewCardProps> = ({
 
       {/* 2. Direct Playable Video URL */}
       {preview.mediaType === 'video' && (
-        <div className="w-full bg-black aspect-video flex items-center justify-center">
-          <video
-            ref={(el) => {
-              directMediaRef.current = el;
-            }}
-            data-media-focus-id={directMediaId}
-            src={preview.url}
-            controls
-            playsInline
-            preload="metadata"
-            onPlay={(e) => {
-              claimGlobalMediaFocus(directMediaId, { excludeElement: e.currentTarget });
-            }}
-            onPause={() => releaseGlobalMediaFocus(directMediaId)}
-            onEnded={() => releaseGlobalMediaFocus(directMediaId)}
-            className="w-full h-full object-contain"
-          />
+        <div className="w-full bg-black aspect-video flex flex-col items-center justify-center">
+          {directMediaError ? (
+            <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-4 text-center bg-[#0B1F16] text-[#F5DC8E]">
+              <p className="text-xs font-bold leading-relaxed max-w-md">{directMediaError}</p>
+              <a
+                href={preview.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#D4AF37] text-[#143728] text-xs font-bold"
+              >
+                <span>เปิดวิดีโอต้นฉบับ</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
+          ) : (
+            <video
+              ref={(el) => {
+                directMediaRef.current = el;
+              }}
+              data-media-focus-id={directMediaId}
+              src={preview.url}
+              controls
+              playsInline
+              preload="metadata"
+              onPlay={(e) => {
+                setDirectMediaError(null);
+                claimGlobalMediaFocus(directMediaId, { excludeElement: e.currentTarget });
+              }}
+              onPause={() => releaseGlobalMediaFocus(directMediaId)}
+              onEnded={() => releaseGlobalMediaFocus(directMediaId)}
+              onError={(e) => {
+                releaseGlobalMediaFocus(directMediaId);
+                setDirectMediaError(formatDirectMediaError(e.currentTarget.error?.code));
+              }}
+              className="w-full h-full object-contain"
+            />
+          )}
         </div>
       )}
 
@@ -397,21 +497,30 @@ export const LinkPreviewCard: React.FC<LinkPreviewCardProps> = ({
             <Music2 className="w-4 h-4 shrink-0" />
             <span className="truncate">{preview.title}</span>
           </div>
-          <audio
-            ref={(el) => {
-              directMediaRef.current = el;
-            }}
-            data-media-focus-id={directMediaId}
-            src={preview.url}
-            controls
-            preload="metadata"
-            onPlay={(e) => {
-              claimGlobalMediaFocus(directMediaId, { excludeElement: e.currentTarget });
-            }}
-            onPause={() => releaseGlobalMediaFocus(directMediaId)}
-            onEnded={() => releaseGlobalMediaFocus(directMediaId)}
-            className="w-full h-9"
-          />
+          {directMediaError ? (
+            <p className="text-xs text-[#F5DC8E] leading-relaxed">{directMediaError}</p>
+          ) : (
+            <audio
+              ref={(el) => {
+                directMediaRef.current = el;
+              }}
+              data-media-focus-id={directMediaId}
+              src={preview.url}
+              controls
+              preload="metadata"
+              onPlay={(e) => {
+                setDirectMediaError(null);
+                claimGlobalMediaFocus(directMediaId, { excludeElement: e.currentTarget });
+              }}
+              onPause={() => releaseGlobalMediaFocus(directMediaId)}
+              onEnded={() => releaseGlobalMediaFocus(directMediaId)}
+              onError={(e) => {
+                releaseGlobalMediaFocus(directMediaId);
+                setDirectMediaError(formatDirectMediaError(e.currentTarget.error?.code));
+              }}
+              className="w-full h-9"
+            />
+          )}
         </div>
       )}
 

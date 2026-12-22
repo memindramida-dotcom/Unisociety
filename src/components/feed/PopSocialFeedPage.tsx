@@ -1040,46 +1040,62 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
     if (!targetId || handledPermalinkRef.current === targetId) return;
 
     if (!posts.some((p) => p.id === targetId)) {
-      if (isSupabaseConfigured() && fetchedPermalinkRef.current !== targetId) {
+      if (fetchedPermalinkRef.current === targetId) return;
+      if (!isSupabaseConfigured()) {
         fetchedPermalinkRef.current = targetId;
-        const viewerUid = resolveActiveViewerUid();
-        let cancelled = false;
-        void (async () => {
-          const friendIds = viewerUid
-            ? getAcceptedFriendIdsFromRows(
-                (await fetchSupabaseFriendships(viewerUid, { allowNetwork: false })).data,
-                viewerUid
-              )
-            : [];
-          const res = await fetchSupabasePostById(targetId, {
-            viewerUserId: viewerUid,
-            friendIds,
-          });
-          if (cancelled || !isMountedFeedRef.current) return;
-          if (!res.ok && res.error) {
-            const detail = formatSupabaseError(res.error);
-            setSbSyncErrorBanner(`ไม่สามารถโหลดโพสต์จากลิงก์ที่แชร์ได้ (${detail})`);
-            return;
-          }
-          if (res.ok && res.data) {
-            const allowed = filterOutNegativeSignals(
-              [res.data],
-              loadBlockedUserIds(),
-              loadNotInterestedPostIds()
-            );
-            if (allowed.length > 0) {
-              mergeSupabasePostsIntoState(allowed);
-            }
-          }
-        })();
-        return () => {
-          cancelled = true;
-        };
+        const msg = 'ไม่สามารถโหลดโพสต์จากลิงก์ที่แชร์ได้ (NOT_CONFIGURED: Supabase ยังไม่ได้ตั้งค่าตัวแปรเชื่อมต่อ)';
+        setSbSyncErrorBanner(msg);
+        showNotice(msg, 4800);
+        return;
       }
-      return;
+      fetchedPermalinkRef.current = targetId;
+      const viewerUid = resolveActiveViewerUid();
+      let cancelled = false;
+      void (async () => {
+        const friendIds = viewerUid
+          ? getAcceptedFriendIdsFromRows(
+              (await fetchSupabaseFriendships(viewerUid, { allowNetwork: true })).data,
+              viewerUid
+            )
+          : [];
+        const res = await fetchSupabasePostById(targetId, {
+          viewerUserId: viewerUid,
+          friendIds,
+        });
+        if (cancelled || !isMountedFeedRef.current) return;
+        if (!res.ok && res.error) {
+          const detail = formatSupabaseError(res.error);
+          const msg = `ไม่สามารถโหลดโพสต์จากลิงก์ที่แชร์ได้ (${detail})`;
+          setSbSyncErrorBanner(msg);
+          showNotice(msg, 5200);
+          return;
+        }
+        if (res.ok && res.data) {
+          const allowed = filterOutNegativeSignals(
+            [res.data],
+            loadBlockedUserIds(),
+            loadNotInterestedPostIds()
+          );
+          if (allowed.length > 0) {
+            setSbSyncErrorBanner(null);
+            mergeSupabasePostsIntoState(allowed);
+          } else {
+            showNotice('โพสต์จากลิงก์นี้ถูกซ่อนตามรายการบล็อกหรือโพสต์ที่ไม่สนใจบนเครื่องนี้ (POST_HIDDEN_BY_FILTER)', 4500);
+          }
+        } else if (res.ok && !res.data) {
+          const msg =
+            'ไม่พบโพสต์จากลิงก์ที่แชร์ หรือโพสต์ตั้งค่าเป็นส่วนตัว/ถูกลบแล้ว (POST_NOT_FOUND_OR_PRIVATE)';
+          setSbSyncErrorBanner(msg);
+          showNotice(msg, 4800);
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
     }
 
     handledPermalinkRef.current = targetId;
+    setShowSavedOnly(false);
     setHighlightedPostId(targetId);
 
     let clearTimer: number | null = null;
@@ -1099,7 +1115,7 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
       clearTimer = window.setTimeout(() => {
         if (isMountedFeedRef.current) setHighlightedPostId(null);
       }, 3500);
-    }, 120);
+    }, 140);
 
     return () => {
       window.clearTimeout(scrollTimer);
@@ -1494,8 +1510,9 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
       const localBlocked = loadBlockedUserIds();
       const localNotInterested = loadNotInterestedPostIds();
 
-      // Stage 1: Strictly public posts first
+      // Stage 1: Strictly public posts first (Cache-First for Guest; fresh network read when signed in)
       const publicRes = await fetchSupabasePublicDiscoveryPosts(25, {
+        forceRefresh: signedInNow,
         blockedIds: localBlocked,
         notInterestedIds: localNotInterested,
       });
@@ -1526,6 +1543,7 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
 
       const scopedRes = await fetchSupabaseFriendAndOwnPosts(25, {
         allowNetwork: true,
+        forceRefresh: true,
         viewerUserId: viewerUid,
         friendIds,
         blockedIds: mergedBlocked,
@@ -1543,7 +1561,7 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isCloudSynced]);
+  }, [isCloudSynced, currentUserId]);
 
   const handleManualSupabaseRefresh = async () => {
     if (isSyncingSupabaseFeed) return;
@@ -1613,10 +1631,10 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
         return;
       }
       setSbSyncErrorBanner(null);
-      if (publicRes.rateLimited) {
-        showNotice('เพิ่งซิงก์โพสต์ล่าสุดไปแล้ว กรุณารอสักครู่ก่อนรีเฟรชอีกครั้งค่ะ');
-      } else if (totalAdded > 0) {
+      if (totalAdded > 0) {
         showNotice(`ดึงโพสต์ใหม่จากคลาวด์สำเร็จ ${totalAdded} รายการ ✨`);
+      } else if (publicRes.rateLimited) {
+        showNotice('เพิ่งซิงก์โพสต์ล่าสุดไปแล้ว กรุณารอสักครู่ก่อนรีเฟรชอีกครั้งค่ะ');
       } else {
         showNotice('ฟีดเป็นข้อมูลล่าสุดแล้วค่ะ ✨');
       }

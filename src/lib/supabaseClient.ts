@@ -427,10 +427,14 @@ async function runCachedRateLimitedResult<T>(
   const allowNetwork = Boolean(options?.allowNetwork);
   const forceRefresh = Boolean(options?.forceRefresh);
 
-  // 1. Always serve fresh Local-First cache unless manual forceRefresh is requested
+  // 1. Always serve fresh Local-First cache unless manual forceRefresh is requested.
+  //    Never let a stale/empty [] cache block an explicit network read when not rate-limited.
   if (!forceRefresh) {
     const fresh = readCache<T>(cacheKey);
-    if (fresh !== null) return { ok: true, data: fresh, error: null };
+    const isEmptyArrayCache = Array.isArray(fresh) && fresh.length === 0;
+    if (fresh !== null && !(isEmptyArrayCache && allowNetwork && !isRateLimited(cacheKey, false))) {
+      return { ok: true, data: fresh, error: null };
+    }
   }
 
   // 2. Guest / non-network mode OR unconfigured Supabase: NEVER hit network
@@ -463,7 +467,16 @@ async function runCachedRateLimitedResult<T>(
     try {
       const result = await fetcher();
       if (result.ok) {
-        writeCache(cacheKey, result.data);
+        const staleBefore = readStaleCache<T>(cacheKey);
+        const wouldOverwriteWithEmpty =
+          !forceRefresh &&
+          Array.isArray(result.data) &&
+          result.data.length === 0 &&
+          Array.isArray(staleBefore) &&
+          staleBefore.length > 0;
+        if (!wouldOverwriteWithEmpty) {
+          writeCache(cacheKey, result.data);
+        }
         return result;
       }
       if (result.error) {
@@ -1256,8 +1269,13 @@ export async function createSupabasePost(
       return { ok: false, data: null, error: errInfo };
     }
     const saved = (data as SupabasePostRecord | null) ?? optimistic;
-    for (const cacheKey of [`posts:feed:25:${post.author_id}`, 'posts:feed:25:public']) {
-      if (cacheKey.endsWith(':public') && (saved.privacy || 'public') !== 'public') continue;
+    const isPublicPost = (saved.privacy || 'public').toLowerCase() === 'public';
+    const keysToUpdate = [`posts:feed:25:${post.author_id}`];
+    if (isPublicPost) {
+      keysToUpdate.push('posts:feed:25:public', 'posts:public-only:25');
+      lastNetworkFetchAt.delete('posts:public-only:25');
+    }
+    for (const cacheKey of keysToUpdate) {
       const cachedFeed = readStaleCache<SupabasePostRecord[]>(cacheKey) ?? [];
       writeCache(cacheKey, [saved, ...cachedFeed.filter((p) => p.id !== saved.id)].slice(0, 40));
     }

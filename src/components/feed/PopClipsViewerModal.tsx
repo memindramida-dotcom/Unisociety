@@ -167,6 +167,7 @@ export const PopClipsViewerModal: React.FC<PopClipsViewerModalProps> = ({
   const [, setCloudFailTick] = useState(0);
   const [pausedMap, setPausedMap] = useState<Record<string, boolean>>({});
   const [progressMap, setProgressMap] = useState<Record<string, number>>({});
+  const [videoErrorMap, setVideoErrorMap] = useState<Record<string, string | null>>({});
   const [commentDrawerClipId, setCommentDrawerClipId] = useState<string | null>(null);
   const [commentInput, setCommentInput] = useState('');
   const [quickCommentInput, setQuickCommentInput] = useState('');
@@ -987,34 +988,99 @@ export const PopClipsViewerModal: React.FC<PopClipsViewerModalProps> = ({
                   className="absolute inset-0 w-full h-full cursor-pointer focus:outline-none touch-manipulation"
                 >
                   {clip.mediaKind === 'video' && clip.mediaUrl && isWithinDecoderWindow ? (
-                    <video
-                      ref={(el) => {
-                        videoRefsRef.current[clip.id] = el;
-                        if (el) {
-                          applyMobileInlineVideoAttributes(el);
-                        }
-                      }}
-                      src={clip.mediaUrl}
-                      poster={clip.posterUrl}
-                      preload={isCurrent ? 'auto' : 'metadata'}
-                      autoPlay={isCurrent && !isPaused}
-                      loop
-                      playsInline
-                      muted={effectiveVideoMuted}
-                      onLoadedMetadata={(e) => tryPlayClipVideo(clip.id, e.currentTarget, isCurrent)}
-                      onLoadedData={(e) => tryPlayClipVideo(clip.id, e.currentTarget, isCurrent)}
-                      onCanPlay={(e) => tryPlayClipVideo(clip.id, e.currentTarget, isCurrent)}
-                      onTimeUpdate={(e) => {
-                        const el = e.currentTarget;
-                        if (Number.isFinite(el.duration) && el.duration > 0) {
-                          setProgressMap((prev) => ({
-                            ...prev,
-                            [clip.id]: el.currentTime / el.duration,
-                          }));
-                        }
-                      }}
-                      className="w-full h-full object-cover block"
-                    />
+                    <div className="relative w-full h-full">
+                      <video
+                        ref={(el) => {
+                          videoRefsRef.current[clip.id] = el;
+                          if (el) {
+                            applyMobileInlineVideoAttributes(el);
+                          }
+                        }}
+                        src={clip.mediaUrl}
+                        poster={clip.posterUrl}
+                        preload={isCurrent ? 'auto' : 'metadata'}
+                        autoPlay={isCurrent && !isPaused}
+                        loop
+                        playsInline
+                        muted={effectiveVideoMuted}
+                        onLoadedMetadata={(e) => tryPlayClipVideo(clip.id, e.currentTarget, isCurrent)}
+                        onLoadedData={(e) => {
+                          setVideoErrorMap((prev) => (prev[clip.id] ? { ...prev, [clip.id]: null } : prev));
+                          tryPlayClipVideo(clip.id, e.currentTarget, isCurrent);
+                        }}
+                        onCanPlay={(e) => tryPlayClipVideo(clip.id, e.currentTarget, isCurrent)}
+                        onPlaying={() => {
+                          setVideoErrorMap((prev) => (prev[clip.id] ? { ...prev, [clip.id]: null } : prev));
+                        }}
+                        onError={(e) => {
+                          const code = e.currentTarget.error?.code;
+                          const reason =
+                            code === 1
+                              ? 'การโหลดวิดีโอถูกยกเลิก (MEDIA_ERR_ABORTED)'
+                              : code === 2
+                                ? 'เครือข่ายขัดข้องระหว่างโหลดคลิปวิดีโอ (MEDIA_ERR_NETWORK)'
+                                : code === 3
+                                  ? 'เบราว์เซอร์มือถือถอดรหัสวิดีโอนี้ไม่ได้ (MEDIA_ERR_DECODE)'
+                                  : code === 4
+                                    ? 'ไม่รองรับรูปแบบไฟล์วิดีโอนี้หรือไฟล์ในเครื่องหมดอายุ (MEDIA_ERR_SRC_NOT_SUPPORTED)'
+                                    : 'ไม่สามารถเล่นไฟล์วิดีโอนี้ในเบราว์เซอร์มือถือได้ (VIDEO_PLAYBACK_ERROR)';
+                          setVideoErrorMap((prev) => ({ ...prev, [clip.id]: reason }));
+                        }}
+                        onTimeUpdate={(e) => {
+                          const el = e.currentTarget;
+                          if (Number.isFinite(el.duration) && el.duration > 0) {
+                            setProgressMap((prev) => ({
+                              ...prev,
+                              [clip.id]: el.currentTime / el.duration,
+                            }));
+                          }
+                        }}
+                        className="w-full h-full object-cover block"
+                      />
+                      {videoErrorMap[clip.id] && (
+                        <div className="absolute inset-0 bg-black/70 flex flex-col items-center justify-center gap-3 px-6 text-center z-10">
+                          <p className="text-xs sm:text-sm font-bold text-[#F5DC8E] leading-relaxed">
+                            {videoErrorMap[clip.id]}
+                          </p>
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              setVideoErrorMap((prev) => ({ ...prev, [clip.id]: null }));
+                              const el = videoRefsRef.current[clip.id];
+                              if (el) {
+                                try {
+                                  el.load();
+                                } catch {
+                                  // Ignore reload errors
+                                }
+                                tryPlayClipVideo(clip.id, el, true);
+                              }
+                            }}
+                            onKeyDown={(ev) => {
+                              if (ev.key === 'Enter' || ev.key === ' ') {
+                                ev.preventDefault();
+                                ev.stopPropagation();
+                                setVideoErrorMap((prev) => ({ ...prev, [clip.id]: null }));
+                                const el = videoRefsRef.current[clip.id];
+                                if (el) {
+                                  try {
+                                    el.load();
+                                  } catch {
+                                    // Ignore reload errors
+                                  }
+                                  tryPlayClipVideo(clip.id, el, true);
+                                }
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[#D4AF37] text-[#143728] text-xs font-bold shadow-md cursor-pointer"
+                          >
+                            ลองเล่นอีกครั้ง
+                          </span>
+                        </div>
+                      )}
+                    </div>
                   ) : clip.mediaKind === 'video' && clip.posterUrl ? (
                     <div className="relative w-full h-full">
                       <img

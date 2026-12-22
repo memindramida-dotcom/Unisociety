@@ -85,22 +85,34 @@ const YOUTUBE_ALLOWED_HOSTS = new Set([
 const YOUTUBE_VIDEO_ID_PATTERN = /^[a-zA-Z0-9_-]{11}$/;
 
 /**
+ * Normalizes a raw YouTube URL (including protocol-less and protocol-relative forms)
+ * and strips common trailing punctuation when pasted inside chat/post copy.
+ */
+const normalizeYouTubeUrlInput = (raw: string): string => {
+  const cleaned = raw.trim().replace(/[.,!?;:)\]]+$/, '');
+  if (!cleaned) return '';
+  if (cleaned.startsWith('//')) return `https:${cleaned}`;
+  if (/^(?:www\.|m\.|music\.)?(?:youtube\.com|youtube-nocookie\.com|youtu\.be)(?:\/|\?|$)/i.test(cleaned)) {
+    return `https://${cleaned}`;
+  }
+  return cleaned;
+};
+
+/**
  * Extracts a validated 11-character YouTube Video ID from a raw ID or any standard YouTube URL
- * (`watch?v=`, `youtu.be/`, `shorts/`, `embed/`, `live/`, `music.youtube.com`, `youtube-nocookie.com`).
+ * (`watch?v=`, `youtu.be/`, `shorts/`, `embed/`, `live/`, `/v/`, `/e/`, `attribution_link`,
+ * `music.youtube.com`, `m.youtube.com`, `youtube-nocookie.com`).
  * Supports URLs with or without protocol. Returns `null` for search URLs or invalid inputs.
  */
 export const extractYouTubeVideoId = (raw?: string | null): string | null => {
   if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
+  const trimmed = raw.trim().replace(/[.,!?;:)\]]+$/, '');
   if (!trimmed) return null;
   if (YOUTUBE_VIDEO_ID_PATTERN.test(trimmed)) {
     return trimmed;
   }
   try {
-    const normalizedInput =
-      /^(www\.|m\.|music\.)?(youtube\.com|youtube-nocookie\.com|youtu\.be)\//i.test(trimmed)
-        ? `https://${trimmed}`
-        : trimmed;
+    const normalizedInput = normalizeYouTubeUrlInput(trimmed);
     const parsed = new URL(normalizedInput);
     const host = parsed.hostname.toLowerCase();
     if (
@@ -118,12 +130,54 @@ export const extractYouTubeVideoId = (raw?: string | null): string | null => {
       return vParam;
     }
     const parts = parsed.pathname.split('/').filter(Boolean);
+    if (parts[0] === 'attribution_link') {
+      const nested = parsed.searchParams.get('u');
+      if (nested) {
+        return extractYouTubeVideoId(`https://www.youtube.com${nested.startsWith('/') ? nested : `/${nested}`}`);
+      }
+    }
     if (
       parts.length >= 2 &&
-      (parts[0] === 'embed' || parts[0] === 'shorts' || parts[0] === 'live') &&
+      (parts[0] === 'embed' ||
+        parts[0] === 'shorts' ||
+        parts[0] === 'live' ||
+        parts[0] === 'v' ||
+        parts[0] === 'e') &&
       YOUTUBE_VIDEO_ID_PATTERN.test(parts[1])
     ) {
       return parts[1];
+    }
+  } catch {
+    return null;
+  }
+  return null;
+};
+
+/**
+ * Extracts optional start timestamp in seconds from YouTube `t=` or `start=` parameters
+ * (supports `90`, `90s`, `1m30s`, `1h2m3s`).
+ */
+export const extractYouTubeStartSeconds = (raw?: string | null): number | null => {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const parsed = new URL(normalizeYouTubeUrlInput(raw));
+    const rawTime =
+      parsed.searchParams.get('start') ||
+      parsed.searchParams.get('t') ||
+      (parsed.hash ? new URLSearchParams(parsed.hash.replace(/^#/, '')).get('t') : null);
+    if (!rawTime) return null;
+    const clean = rawTime.trim().toLowerCase();
+    if (/^\d+$/.test(clean)) {
+      const sec = Number.parseInt(clean, 10);
+      return sec > 0 ? sec : null;
+    }
+    const hms = clean.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/);
+    if (hms && (hms[1] || hms[2] || hms[3])) {
+      const total =
+        Number.parseInt(hms[1] || '0', 10) * 3600 +
+        Number.parseInt(hms[2] || '0', 10) * 60 +
+        Number.parseInt(hms[3] || '0', 10);
+      return total > 0 ? total : null;
     }
   } catch {
     return null;

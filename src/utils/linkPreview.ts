@@ -1,17 +1,33 @@
 import type { FeedLinkPreview } from '../types/feed';
-import { extractYouTubeVideoId } from '../components/feed/storiesAndClipsData';
+import {
+  extractYouTubeStartSeconds,
+  extractYouTubeVideoId,
+} from '../components/feed/storiesAndClipsData';
 
 const previewCache = new Map<string, FeedLinkPreview>();
 
 const URL_MATCH_REGEX =
-  /\b((?:https?:\/\/|www\.)[^\s<>()[\]{}"'`]+(?:\([^\s<>()[\]{}"'`]*\)|[^\s<>()[\]{}"'`.,!?;:]))/i;
+  /(?:^|[\s(>])((?:(?:https?:\/\/|\/\/|www\.)|(?:m\.|music\.)?(?:youtube\.com|youtube-nocookie\.com|youtu\.be)\/)[^\s<>()[\]{}"'`]+(?:\([^\s<>()[\]{}"'`]*\)|[^\s<>()[\]{}"'`.,!?;:]))/i;
+
+function normalizeCandidateUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/[.,!?;:)\]]+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('//')) return `https:${trimmed}`;
+  if (
+    /^(?:www\.|m\.|music\.)?(?:youtube\.com|youtube-nocookie\.com|youtu\.be)(?:\/|\?|$)/i.test(trimmed) ||
+    /^www\./i.test(trimmed)
+  ) {
+    return `https://${trimmed}`;
+  }
+  return trimmed;
+}
 
 export function extractFirstUrl(text: string): string | null {
   if (!text) return null;
   const match = text.match(URL_MATCH_REGEX);
   if (!match?.[1]) return null;
-  const candidate = match[1].trim();
-  const normalized = /^https?:\/\//i.test(candidate) ? candidate : `https://${candidate}`;
+  const normalized = normalizeCandidateUrl(match[1]);
   try {
     const parsed = new URL(normalized);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
@@ -50,9 +66,12 @@ export function isYouTubeEmbedUrl(rawUrl?: string): boolean {
   }
 }
 
-export function ensureYouTubeEmbedJsApi(rawEmbedUrl: string): string {
+export function ensureYouTubeEmbedJsApi(
+  rawEmbedUrl: string,
+  options?: { useStandardHost?: boolean; startSeconds?: number | null }
+): string {
   try {
-    const parsed = new URL(rawEmbedUrl);
+    const parsed = new URL(normalizeCandidateUrl(rawEmbedUrl));
     const host = getDomain(parsed);
     if (
       (host !== 'youtube.com' && host !== 'youtube-nocookie.com') ||
@@ -61,11 +80,19 @@ export function ensureYouTubeEmbedJsApi(rawEmbedUrl: string): string {
       return rawEmbedUrl;
     }
     parsed.protocol = 'https:';
-    parsed.hostname = 'www.youtube-nocookie.com';
+    parsed.hostname = options?.useStandardHost
+      ? 'www.youtube.com'
+      : 'www.youtube-nocookie.com';
     parsed.searchParams.set('enablejsapi', '1');
     parsed.searchParams.set('playsinline', '1');
     if (!parsed.searchParams.has('rel')) {
       parsed.searchParams.set('rel', '0');
+    }
+    if (!parsed.searchParams.has('modestbranding')) {
+      parsed.searchParams.set('modestbranding', '1');
+    }
+    if (typeof options?.startSeconds === 'number' && options.startSeconds > 0) {
+      parsed.searchParams.set('start', String(Math.floor(options.startSeconds)));
     }
     if (
       typeof window !== 'undefined' &&
@@ -81,9 +108,10 @@ export function ensureYouTubeEmbedJsApi(rawEmbedUrl: string): string {
 }
 
 export function resolveClientMediaEmbed(rawUrl: string): FeedLinkPreview | null {
+  const normalizedRaw = normalizeCandidateUrl(rawUrl);
   let parsed: URL;
   try {
-    parsed = new URL(rawUrl);
+    parsed = new URL(normalizedRaw);
   } catch {
     return null;
   }
@@ -93,19 +121,27 @@ export function resolveClientMediaEmbed(rawUrl: string): FeedLinkPreview | null 
   const pathLower = parsed.pathname.toLowerCase();
   const faviconUrl = `${parsed.origin}/favicon.ico`;
 
-  // 1. YouTube (watch, youtu.be, shorts, embed, live, music.youtube, youtube-nocookie)
+  // 1. YouTube (watch, youtu.be, shorts, embed, live, /v/, /e/, music.youtube, m.youtube, youtube-nocookie)
   const ytId = extractYouTubeVideoId(parsed.toString());
   if (ytId) {
+    const startSeconds = extractYouTubeStartSeconds(parsed.toString());
+    const embedBase = new URL(`https://www.youtube-nocookie.com/embed/${ytId}`);
+    const listParam = parsed.searchParams.get('list');
+    if (listParam && /^[a-zA-Z0-9_-]{8,64}$/.test(listParam)) {
+      embedBase.searchParams.set('list', listParam);
+    }
+    const isShorts = pathLower.startsWith('/shorts/');
+    const isMusic = domain === 'music.youtube.com';
     return {
       url: parsed.toString(),
       domain,
-      title: 'YouTube Video',
-      siteName: 'YouTube',
+      title: isShorts ? 'YouTube Shorts' : isMusic ? 'YouTube Music' : 'YouTube Video',
+      siteName: isMusic ? 'YouTube Music' : 'YouTube',
       provider: 'YouTube',
       imageUrl: `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`,
       faviconUrl: 'https://www.youtube.com/favicon.ico',
       mediaType: 'embed',
-      embedUrl: ensureYouTubeEmbedJsApi(`https://www.youtube-nocookie.com/embed/${ytId}`),
+      embedUrl: ensureYouTubeEmbedJsApi(embedBase.toString(), { startSeconds }),
     };
   }
 
@@ -271,12 +307,13 @@ export function resolveClientMediaEmbed(rawUrl: string): FeedLinkPreview | null 
 }
 
 export async function fetchUniversalLinkPreview(rawUrl: string): Promise<FeedLinkPreview> {
-  const cached = previewCache.get(rawUrl);
+  const normalizedRaw = normalizeCandidateUrl(rawUrl);
+  const cached = previewCache.get(normalizedRaw) ?? previewCache.get(rawUrl);
   if (cached) return cached;
 
   let parsed: URL;
   try {
-    parsed = new URL(rawUrl);
+    parsed = new URL(normalizedRaw);
   } catch {
     return {
       url: rawUrl,
@@ -296,7 +333,7 @@ export async function fetchUniversalLinkPreview(rawUrl: string): Promise<FeedLin
       directEmbed.mediaType === 'audio' ||
       directEmbed.mediaType === 'image')
   ) {
-    previewCache.set(rawUrl, directEmbed);
+    previewCache.set(normalizedRaw, directEmbed);
     return directEmbed;
   }
 
@@ -309,12 +346,21 @@ export async function fetchUniversalLinkPreview(rawUrl: string): Promise<FeedLin
     mediaType: 'article',
   };
 
+  const serverApiEnabled =
+    typeof import.meta !== 'undefined' &&
+    import.meta.env?.VITE_ENABLE_SERVER_API === 'true';
+
+  if (!serverApiEnabled) {
+    previewCache.set(normalizedRaw, fallbackCard);
+    return fallbackCard;
+  }
+
   try {
     const res = await fetch(`/api/link-preview?url=${encodeURIComponent(parsed.toString())}`, {
       headers: { Accept: 'application/json' },
     });
     if (!res.ok) {
-      previewCache.set(rawUrl, fallbackCard);
+      previewCache.set(normalizedRaw, fallbackCard);
       return fallbackCard;
     }
 

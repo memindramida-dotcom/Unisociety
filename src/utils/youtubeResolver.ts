@@ -1,4 +1,5 @@
 import {
+  extractYouTubeStartSeconds,
   extractYouTubeVideoId,
   resolveMusicYouTubeUrl,
   type StoryMusicTrack,
@@ -11,6 +12,15 @@ export interface YouTubeResolutionResult {
   resolvedTitle?: string;
   resolvedAuthor?: string;
   resolvedThumbnailUrl?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+export interface YouTubeEmbedOptions {
+  autoplay?: boolean;
+  mute?: boolean;
+  startSeconds?: number | null;
+  useStandardHost?: boolean;
 }
 
 const STORAGE_KEY = 'popsocial_yt_vid_cache_v1';
@@ -125,24 +135,66 @@ const findVerifiedYouTubeEntry = (
   return VERIFIED_YOUTUBE_TRACKS.find((entry) => entry.match(title, artist)) ?? null;
 };
 
-export const buildYouTubeEmbedUrl = (videoId: string): string => {
-  const safeId = extractYouTubeVideoId(videoId);
+export const formatYouTubePlayerError = (code?: number | null): string => {
+  switch (code) {
+    case 2:
+      return 'ลิงก์หรือรหัสวิดีโอ YouTube ไม่ถูกต้อง (YouTube Error 2)';
+    case 5:
+      return 'เบราว์เซอร์มือถือ/WebView ไม่สามารถเล่นวิดีโอ HTML5 นี้ในหน้าเว็บได้ (YouTube Error 5)';
+    case 100:
+      return 'ไม่พบวิดีโอนี้ หรือเจ้าของตั้งค่าเป็นส่วนตัว/ลบออกแล้ว (YouTube Error 100)';
+    case 101:
+    case 150:
+      return 'เจ้าของวิดีโอปิดสิทธิ์การเล่นแบบฝัง (Embed) นอก YouTube (YouTube Error ' + code + ')';
+    case 153:
+      return 'เบราว์เซอร์บล็อกสิทธิ์การฝัง/Referrer ของ YouTube (YouTube Error 153)';
+    default:
+      return code
+        ? `ไม่สามารถเล่นวิดีโอ YouTube ในหน้าแอปได้ (YouTube Error ${code})`
+        : 'ไม่สามารถเล่นวิดีโอ YouTube ในหน้าแอปได้ กรุณาเปิดดูบน YouTube โดยตรงค่ะ';
+  }
+};
+
+export const buildYouTubeEmbedUrl = (
+  videoIdOrUrl: string,
+  options?: YouTubeEmbedOptions
+): string => {
+  const safeId = extractYouTubeVideoId(videoIdOrUrl);
   if (!safeId) return '';
+  const startSec =
+    typeof options?.startSeconds === 'number' && options.startSeconds > 0
+      ? Math.floor(options.startSeconds)
+      : extractYouTubeStartSeconds(videoIdOrUrl);
   const params = new URLSearchParams({
-    autoplay: '1',
+    autoplay: options?.autoplay === false ? '0' : '1',
     enablejsapi: '1',
     playsinline: '1',
     rel: '0',
     modestbranding: '1',
   });
-  if (typeof window !== 'undefined' && window.location?.origin) {
+  if (options?.mute) {
+    params.set('mute', '1');
+  }
+  if (startSec && startSec > 0) {
+    params.set('start', String(startSec));
+  }
+  if (
+    typeof window !== 'undefined' &&
+    window.location?.origin &&
+    /^https?:\/\//i.test(window.location.origin)
+  ) {
     params.set('origin', window.location.origin);
   }
-  return `https://www.youtube-nocookie.com/embed/${safeId}?${params.toString()}`;
+  const host = options?.useStandardHost
+    ? 'https://www.youtube.com'
+    : 'https://www.youtube-nocookie.com';
+  return `${host}/embed/${safeId}?${params.toString()}`;
 };
 
-export const toYouTubeEmbedUrl = (rawUrlOrId?: string | null): string =>
-  buildYouTubeEmbedUrl(rawUrlOrId || '');
+export const toYouTubeEmbedUrl = (
+  rawUrlOrId?: string | null,
+  options?: YouTubeEmbedOptions
+): string => buildYouTubeEmbedUrl(rawUrlOrId || '', options);
 
 export const getCachedYouTubeVideoId = (
   track: Pick<StoryMusicTrack, 'title' | 'artist' | 'youtubeUrl' | 'youtubeVideoId' | 'licenseUrl'>
@@ -226,6 +278,21 @@ export const resolveTrackYouTubeVideoId = async (
   const existingFlight = inFlightRequests.get(key);
   if (existingFlight) return existingFlight;
 
+  const serverApiEnabled =
+    typeof import.meta !== 'undefined' &&
+    import.meta.env?.VITE_ENABLE_SERVER_API === 'true';
+
+  if (!serverApiEnabled) {
+    return {
+      videoId: null,
+      watchUrl: direct.href,
+      embedUrl: null,
+      errorCode: 'NO_DIRECT_VIDEO_ID',
+      errorMessage:
+        'เพลงนี้ยังไม่มีรหัสวิดีโอ YouTube โดยตรงสำหรับการฝังเล่นในแอป (NO_DIRECT_VIDEO_ID) กรุณากดเปิดฟังบน YouTube ค่ะ',
+    };
+  }
+
   const query = buildSearchQuery(track);
   const requestPromise = (async (): Promise<YouTubeResolutionResult> => {
     try {
@@ -234,7 +301,13 @@ export const resolveTrackYouTubeVideoId = async (
         headers: { Accept: 'application/json' },
       });
       if (!resp.ok) {
-        return { videoId: null, watchUrl: direct.href, embedUrl: null };
+        return {
+          videoId: null,
+          watchUrl: direct.href,
+          embedUrl: null,
+          errorCode: `HTTP_${resp.status}`,
+          errorMessage: `ไม่พบบริการค้นหารหัสวิดีโอ YouTube (HTTP ${resp.status}) กรุณากดเปิดบน YouTube โดยตรงค่ะ`,
+        };
       }
       const data = (await resp.json()) as {
         videoId?: string | null;
@@ -258,13 +331,23 @@ export const resolveTrackYouTubeVideoId = async (
             videoId: null,
             watchUrl: direct.href,
             embedUrl: null,
+            errorCode: 'EMBED_NOT_AVAILABLE',
+            errorMessage:
+              'วิดีโอนี้ไม่อนุญาตให้เล่นแบบฝัง (EMBED_NOT_AVAILABLE) กรุณากดเปิดฟังบน YouTube ค่ะ',
           };
 
       memoryCache.set(key, result);
       writeSessionCache(key, result);
       return result;
-    } catch {
-      return { videoId: null, watchUrl: direct.href, embedUrl: null };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Network error';
+      return {
+        videoId: null,
+        watchUrl: direct.href,
+        embedUrl: null,
+        errorCode: 'NETWORK_ERROR',
+        errorMessage: `ไม่สามารถตรวจสอบวิดีโอ YouTube ได้ (${msg})`,
+      };
     } finally {
       inFlightRequests.delete(key);
     }
