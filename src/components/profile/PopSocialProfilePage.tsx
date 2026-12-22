@@ -112,9 +112,10 @@ import { openLoginModal } from '../EntryChoiceModal';
 import { auth } from '../../firebase';
 import {
   createSupabasePost,
+  fetchSupabaseFriendAndOwnPosts,
   fetchSupabaseFriendships,
-  fetchSupabasePosts,
   fetchSupabaseProfilesByIds,
+  fetchSupabasePublicDiscoveryPosts,
   formatSupabaseError,
   getAcceptedFriendIdsFromRows,
   getBlockedUserIdsFromRows,
@@ -1052,21 +1053,38 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     try {
       const viewerUid = isRealAccountUid(resolvedAccountUid) ? resolvedAccountUid : null;
       const friendIds = getAcceptedFriendIdsFromRows(sbFriendships, viewerUid);
-      const res = await fetchSupabasePosts(25, {
-        allowNetwork: true,
+
+      // Stage 1: Fetch strictly public posts first
+      const publicRes = await fetchSupabasePublicDiscoveryPosts(25, {
         forceRefresh: true,
-        viewerUserId: viewerUid,
-        friendIds,
+        blockedIds: localBlockedIds,
       });
-      if (!res.ok && res.error) {
-        const detail = formatSupabaseError(res.error);
+      // Stage 2: Fetch own/confirmed-friends posts separately
+      const scopedRes = viewerUid
+        ? await fetchSupabaseFriendAndOwnPosts(25, {
+            allowNetwork: true,
+            forceRefresh: true,
+            viewerUserId: viewerUid,
+            friendIds,
+            blockedIds: localBlockedIds,
+          })
+        : { ok: true, data: [], error: null };
+
+      if (!publicRes.ok && publicRes.error && !scopedRes.data.length) {
+        const detail = formatSupabaseError(publicRes.error);
         setSbPostsErrorBanner(`ซิงก์โพสต์ไม่สำเร็จ (${detail})`);
         showNotice(`ซิงก์โพสต์ไม่สำเร็จ (${detail})`, 5200);
         return;
       }
-      setSbPostsErrorBanner(null);
-      const rows = res.data;
-      if (rows.length === 0) {
+      if (!scopedRes.ok && scopedRes.error) {
+        const detail = formatSupabaseError(scopedRes.error);
+        setSbPostsErrorBanner(`ซิงก์โพสต์เพื่อน/ส่วนตัวบางส่วนไม่สำเร็จ (${detail})`);
+      } else {
+        setSbPostsErrorBanner(null);
+      }
+
+      const combinedRows = [...publicRes.data, ...scopedRes.data];
+      if (combinedRows.length === 0) {
         showNotice('ยังไม่มีโพสต์เพิ่มเติมบนคลาวด์ค่ะ');
         return;
       }
@@ -1074,9 +1092,17 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
       setPosts((prev) => {
         const ids = new Set(prev.map((p) => p.id));
         const incoming: FeedPost[] = [];
-        for (const row of rows) {
+        for (const row of combinedRows) {
           const id = row.id || `sb-post-${row.created_at || Date.now()}`;
           if (ids.has(id)) continue;
+          const rawPrivacy = (row.privacy ?? 'public').trim().toLowerCase();
+          // Defense-in-depth: never import another user's private/only-me/draft posts
+          if (
+            (rawPrivacy === 'only-me' || rawPrivacy === 'private' || rawPrivacy === 'draft') &&
+            (!viewerUid || row.author_id !== viewerUid)
+          ) {
+            continue;
+          }
           ids.add(id);
           const createdAt = row.created_at ? Date.parse(row.created_at) : Date.now();
           const safeTime = Number.isFinite(createdAt) ? createdAt : Date.now();
@@ -1091,11 +1117,14 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
             };
           });
           const hasVideo = mediaItems.some((m) => m.kind === 'video');
-          const privacyVal = (row.privacy as PostPrivacySetting | undefined) || 'public';
+          const privacyVal = (rawPrivacy || 'public') as PostPrivacySetting;
+          const cachedProfileName = sbProfilesById[row.author_id]?.display_name?.trim() || '';
           const cleanName =
             typeof row.author_name === 'string' && row.author_name.trim() && row.author_name.trim() !== row.author_id
               ? row.author_name.trim()
-              : sbProfilesById[row.author_id]?.display_name || 'สมาชิก UniSociety';
+              : cachedProfileName && cachedProfileName !== row.author_id
+                ? cachedProfileName
+                : 'สมาชิก UniSociety';
           incoming.push({
             id,
             authorId: row.author_id,
@@ -1119,14 +1148,14 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
             sharesCount: 0,
             comments: [],
             origin: 'feed',
-            publishedToFeed: privacyVal !== 'only-me',
+            publishedToFeed: rawPrivacy === 'public',
           });
         }
         added = incoming.length;
         if (!incoming.length) return prev;
         return [...incoming, ...prev].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
       });
-      const authorIds = Array.from(new Set(rows.map((r) => r.author_id).filter((id) => isRealAccountUid(id))));
+      const authorIds = Array.from(new Set(combinedRows.map((r) => r.author_id).filter((id) => isRealAccountUid(id))));
       if (authorIds.length > 0) {
         void fetchSupabaseProfilesByIds(authorIds).then((profRes) => {
           if (!profRes.ok || profRes.data.length === 0) return;
@@ -1141,7 +1170,19 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
               if (!post.authorId) return post;
               const prof = byId.get(post.authorId);
               if (!prof) return post;
-              const nextName = prof.display_name || (prof.username ? `@${prof.username}` : '') || post.authorName;
+              const rawDisplay = typeof prof.display_name === 'string' ? prof.display_name.trim() : '';
+              const rawHandle = typeof prof.username === 'string' ? prof.username.trim().replace(/^@+/, '') : '';
+              const safeProfName =
+                rawDisplay && rawDisplay !== post.authorId
+                  ? rawDisplay
+                  : rawHandle && rawHandle !== post.authorId
+                    ? `@${rawHandle}`
+                    : '';
+              const safeExistingName =
+                post.authorName && post.authorName.trim() !== post.authorId
+                  ? post.authorName
+                  : 'สมาชิก UniSociety';
+              const nextName = safeProfName || safeExistingName;
               const nextAvatar =
                 typeof prof.avatar_url === 'string' && /^https?:\/\//i.test(prof.avatar_url)
                   ? prof.avatar_url

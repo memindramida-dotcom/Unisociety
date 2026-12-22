@@ -496,15 +496,19 @@ async function runCachedRateLimitedResult<T>(
 function filterPostsByPrivacy(
   rows: SupabasePostRecord[],
   viewerUserId?: string | null,
-  friendIds?: ReadonlyArray<string>
+  friendIds?: ReadonlyArray<string>,
+  strictPublicOnly = false
 ): SupabasePostRecord[] {
   const realViewer = isRealAccountUid(viewerUserId) ? viewerUserId.trim() : null;
   const acceptedSet = new Set(
     (friendIds ?? []).filter((id) => isRealAccountUid(id)).map((id) => id.trim())
   );
   return rows.filter((row) => {
-    const p = (row.privacy || 'public').trim().toLowerCase();
-    if (p === 'public' || p === '') return true;
+    const p = (row.privacy ?? '').trim().toLowerCase();
+    if (strictPublicOnly) {
+      return p === 'public';
+    }
+    if (p === 'public') return true;
     if (realViewer && row.author_id === realViewer) return true;
     if ((p === 'friends' || p === 'followers') && acceptedSet.has(row.author_id)) {
       return true;
@@ -892,8 +896,8 @@ export async function fetchSupabasePosts(
 
 /**
  * Cold-Start & Guest Public Discovery Reader (Zero-PII, Zero-Cost):
- * - Fetches ONLY `privacy = 'public' OR privacy IS NULL` posts (never touches `profiles` or `friendships`).
- * - Strictly Cache-First (5-min TTL) + 60s network rate-limit floor via `runCachedRateLimitedResult`.
+ * - Fetches STRICTLY `privacy = 'public'` posts ONLY (never touches `profiles` or `friendships`).
+ * - Strictly Cache-First (5-min TTL) + 60s network rate-limit floor (15s on `forceRefresh`).
  * - Filters out Local-First `blockedIds` and `notInterestedIds`.
  */
 export async function fetchSupabasePublicDiscoveryPosts(
@@ -901,17 +905,161 @@ export async function fetchSupabasePublicDiscoveryPosts(
   options?: Pick<SupabaseReadOptions, 'forceRefresh' | 'cursor' | 'blockedIds'> & {
     notInterestedIds?: ReadonlyArray<string>;
   }
-): Promise<SupabaseResult<SupabasePostRecord[]>> {
-  const res = await fetchSupabasePosts(limitCount, {
-    allowNetwork: true,
-    forceRefresh: options?.forceRefresh,
-    viewerUserId: null,
-    cursor: options?.cursor,
-    blockedIds: options?.blockedIds,
-  });
+): Promise<SupabaseResult<SupabasePostRecord[]> & { rateLimited?: boolean }> {
+  const safeLimit = Math.min(Math.max(1, Math.floor(limitCount)), 40);
+  const normalizedCursor = normalizePostsCursor(options?.cursor);
+  const cacheKey = normalizedCursor
+    ? `posts:public-only:${safeLimit}:${normalizedCursor.createdAt}:${normalizedCursor.id}`
+    : `posts:public-only:${safeLimit}`;
+  const rateLimited = Boolean(options?.forceRefresh) && isRateLimited(cacheKey, true);
+
+  const result = await runCachedRateLimitedResult<SupabasePostRecord[]>(
+    cacheKey,
+    [],
+    {
+      allowNetwork: true,
+      forceRefresh: options?.forceRefresh,
+    },
+    async () => {
+      if (!supabase) {
+        return { ok: false, data: [], error: { code: 'NOT_CONFIGURED', message: 'Supabase ยังไม่ได้ตั้งค่า' } };
+      }
+      let query = supabase
+        .from('posts')
+        .select('id, author_id, author_name, author_avatar_url, content, media_urls, privacy, created_at')
+        .eq('privacy', 'public')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .limit(safeLimit);
+
+      if (normalizedCursor) {
+        query = query.or(
+          `created_at.lt.${normalizedCursor.createdAt},and(created_at.eq.${normalizedCursor.createdAt},id.lt.${normalizedCursor.id})`
+        );
+      }
+
+      const { data, error } = await query;
+      if (error) {
+        const errInfo = toSupabaseError(error, 'PUBLIC_POSTS_FETCH_ERROR');
+        logSupabaseDiagnostic('fetchSupabasePublicDiscoveryPosts', errInfo);
+        return { ok: false, data: [], error: errInfo };
+      }
+      const rows = Array.isArray(data) ? (data as SupabasePostRecord[]) : [];
+      const sanitized = rows.map((row) => ({
+        ...row,
+        media_urls: sanitizeMediaUrls(row.media_urls),
+      }));
+      return {
+        ok: true,
+        data: filterOutNegativeSignals(
+          filterPostsByPrivacy(sanitized, null, [], true),
+          options?.blockedIds,
+          options?.notInterestedIds
+        ),
+        error: null,
+      };
+    }
+  );
+
   return {
-    ...res,
-    data: filterOutNegativeSignals(res.data, options?.blockedIds, options?.notInterestedIds),
+    ...result,
+    rateLimited,
+    data: filterOutNegativeSignals(
+      filterPostsByPrivacy(result.data, null, [], true),
+      options?.blockedIds,
+      options?.notInterestedIds
+    ),
+  };
+}
+
+/**
+ * Fetches ONLY the viewer's own non-public posts and confirmed accepted friends' `friends`/`followers` posts.
+ * Kept strictly separate from public discovery so public posts render first and private posts never leak.
+ */
+export async function fetchSupabaseFriendAndOwnPosts(
+  limitCount = 25,
+  options?: Pick<SupabaseReadOptions, 'allowNetwork' | 'forceRefresh' | 'viewerUserId' | 'friendIds' | 'blockedIds' | 'cursor'>
+): Promise<SupabaseResult<SupabasePostRecord[]>> {
+  const viewerId = isRealAccountUid(options?.viewerUserId) ? options!.viewerUserId.trim() : null;
+  if (!viewerId) {
+    return { ok: true, data: [], error: null };
+  }
+  const safeLimit = Math.min(Math.max(1, Math.floor(limitCount)), 40);
+  const cleanViewer = viewerId.replace(/[,()%*\\"]/g, '');
+  const cleanFriendIds = Array.from(
+    new Set(
+      (options?.friendIds ?? [])
+        .filter((id) => isRealAccountUid(id))
+        .map((id) => id.trim().replace(/[,()%*\\"]/g, ''))
+        .filter((id) => id && id !== cleanViewer)
+    )
+  ).slice(0, 50);
+  const normalizedCursor = normalizePostsCursor(options?.cursor);
+  const friendsSig = cleanFriendIds.slice().sort().join(',') || 'self';
+  const cacheKey = normalizedCursor
+    ? `posts:scoped:${safeLimit}:${cleanViewer}:${friendsSig.slice(0, 32)}:${normalizedCursor.createdAt}:${normalizedCursor.id}`
+    : `posts:scoped:${safeLimit}:${cleanViewer}:${friendsSig.slice(0, 32)}`;
+
+  const result = await runCachedRateLimitedResult<SupabasePostRecord[]>(
+    cacheKey,
+    [],
+    {
+      allowNetwork: options?.allowNetwork,
+      forceRefresh: options?.forceRefresh,
+    },
+    async () => {
+      if (!supabase) {
+        return { ok: false, data: [], error: { code: 'NOT_CONFIGURED', message: 'Supabase ยังไม่ได้ตั้งค่า' } };
+      }
+      let query = supabase
+        .from('posts')
+        .select('id, author_id, author_name, author_avatar_url, content, media_urls, privacy, created_at')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .limit(safeLimit);
+
+      if (cleanFriendIds.length > 0) {
+        query = query.or(
+          `author_id.eq.${cleanViewer},and(privacy.in.(friends,followers),author_id.in.(${cleanFriendIds.join(',')}))`
+        );
+      } else {
+        query = query.eq('author_id', cleanViewer);
+      }
+
+      if (normalizedCursor) {
+        query = query.or(
+          `created_at.lt.${normalizedCursor.createdAt},and(created_at.eq.${normalizedCursor.createdAt},id.lt.${normalizedCursor.id})`
+        );
+      }
+
+      const { data, error } = await query;
+      if (error) {
+        const errInfo = toSupabaseError(error, 'SCOPED_POSTS_FETCH_ERROR');
+        logSupabaseDiagnostic('fetchSupabaseFriendAndOwnPosts', errInfo);
+        return { ok: false, data: [], error: errInfo };
+      }
+      const rows = Array.isArray(data) ? (data as SupabasePostRecord[]) : [];
+      const sanitized = rows.map((row) => ({
+        ...row,
+        media_urls: sanitizeMediaUrls(row.media_urls),
+      }));
+      return {
+        ok: true,
+        data: filterOutNegativeSignals(
+          filterPostsByPrivacy(sanitized, viewerId, cleanFriendIds),
+          options?.blockedIds
+        ),
+        error: null,
+      };
+    }
+  );
+
+  return {
+    ...result,
+    data: filterOutNegativeSignals(
+      filterPostsByPrivacy(result.data, viewerId, cleanFriendIds),
+      options?.blockedIds
+    ),
   };
 }
 

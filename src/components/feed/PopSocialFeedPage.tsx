@@ -84,12 +84,13 @@ import {
   addNotInterestedPostId,
   buildPostPermalink,
   createSupabasePost,
+  fetchSupabaseFriendAndOwnPosts,
   fetchSupabaseFriendships,
   fetchSupabaseLiveRooms,
   fetchSupabasePostById,
-  fetchSupabasePosts,
   fetchSupabaseProfilesByIds,
   fetchSupabasePublicDiscoveryPosts,
+  filterOutNegativeSignals,
   formatSupabaseError,
   getAcceptedFriendIdsFromRows,
   getBlockedUserIdsFromRows,
@@ -97,7 +98,6 @@ import {
   isSupabaseConfigured,
   loadBlockedUserIds,
   loadNotInterestedPostIds,
-  refreshSupabaseFeedOnDemand,
   sanitizeMediaUrls,
   saveBlockedUserIds,
   subscribeSupabaseLiveRooms,
@@ -1056,8 +1056,20 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
             friendIds,
           });
           if (cancelled || !isMountedFeedRef.current) return;
+          if (!res.ok && res.error) {
+            const detail = formatSupabaseError(res.error);
+            setSbSyncErrorBanner(`ไม่สามารถโหลดโพสต์จากลิงก์ที่แชร์ได้ (${detail})`);
+            return;
+          }
           if (res.ok && res.data) {
-            mergeSupabasePostsIntoState([res.data]);
+            const allowed = filterOutNegativeSignals(
+              [res.data],
+              loadBlockedUserIds(),
+              loadNotInterestedPostIds()
+            );
+            if (allowed.length > 0) {
+              mergeSupabasePostsIntoState(allowed);
+            }
           }
         })();
         return () => {
@@ -1406,7 +1418,19 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
           if (!post.authorId) return post;
           const prof = byId.get(post.authorId);
           if (!prof) return post;
-          const nextName = prof.display_name || (prof.username ? `@${prof.username}` : '') || post.authorName;
+          const rawDisplay = typeof prof.display_name === 'string' ? prof.display_name.trim() : '';
+          const rawHandle = typeof prof.username === 'string' ? prof.username.trim().replace(/^@+/, '') : '';
+          const safeProfName =
+            rawDisplay && rawDisplay !== post.authorId
+              ? rawDisplay
+              : rawHandle && rawHandle !== post.authorId
+                ? `@${rawHandle}`
+                : '';
+          const safeExistingName =
+            post.authorName && post.authorName.trim() !== post.authorId
+              ? post.authorName
+              : 'สมาชิก UniSociety';
+          const nextName = safeProfName || safeExistingName;
           const nextAvatar =
             typeof prof.avatar_url === 'string' && /^https?:\/\//i.test(prof.avatar_url)
               ? prof.avatar_url
@@ -1423,11 +1447,17 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
   const mergeSupabasePostsIntoState = (rows: SupabasePostRecord[]): number => {
     if (!rows.length) return 0;
     let addedCount = 0;
+    const safeRows = filterOutNegativeSignals(
+      rows,
+      loadBlockedUserIds(),
+      loadNotInterestedPostIds()
+    );
+    if (!safeRows.length) return 0;
     setPosts((prev) => {
       const existingById = new Map(prev.map((p) => [p.id, p]));
       const additions: FeedPost[] = [];
       let changed = false;
-      for (const row of rows) {
+      for (const row of safeRows) {
         const mapped = mapSupabasePostToFeedPost(row);
         if (!existingById.has(mapped.id)) {
           existingById.set(mapped.id, mapped);
@@ -1439,7 +1469,7 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
       if (!changed) return prev;
       return [...additions, ...prev].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
     });
-    hydratePostAuthorProfiles(rows);
+    hydratePostAuthorProfiles(safeRows);
     return addedCount;
   };
 
@@ -1451,10 +1481,9 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
     return null;
   };
 
-  // Local-First Cold-Start Public-by-Default Discovery:
-  // - Cache-first (5-min TTL) + 60s network rate-limit guard protects Free Tier.
-  // - Guest users receive public posts ONLY (never queries `profiles` or `friendships`).
-  // - Signed-in users also load accepted friends (for friends/followers posts) & blocked IDs.
+  // Local-First Two-Stage Public-First Sync:
+  // Stage 1: ALWAYS fetch strictly `privacy = 'public'` posts first (respects Cache/Rate-limit for Guests & members).
+  // Stage 2: ONLY when signed in, load confirmed friendships & merge own/friends posts separately without overwriting local posts.
   useEffect(() => {
     if (!isSupabaseConfigured()) return;
     const piSess = getStoredPiSession();
@@ -1465,24 +1494,25 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
       const localBlocked = loadBlockedUserIds();
       const localNotInterested = loadNotInterestedPostIds();
 
-      if (!signedInNow || !viewerUid) {
-        const publicRes = await fetchSupabasePublicDiscoveryPosts(25, {
-          blockedIds: localBlocked,
-          notInterestedIds: localNotInterested,
-        });
-        if (cancelled || !isMountedFeedRef.current) return;
-        if (publicRes.data.length > 0) {
-          mergeSupabasePostsIntoState(publicRes.data);
-          setSbSyncErrorBanner(null);
-        }
-        if (!publicRes.ok && publicRes.error && publicRes.error.code !== 'NOT_CONFIGURED') {
-          const detail = formatSupabaseError(publicRes.error);
-          console.warn('[SupabaseFeed] public discovery fetch error:', publicRes.error);
-          setSbSyncErrorBanner(`โหลดโพสต์สาธารณะจาก Supabase ไม่สำเร็จ (${detail})`);
-        }
-        return;
+      // Stage 1: Strictly public posts first
+      const publicRes = await fetchSupabasePublicDiscoveryPosts(25, {
+        blockedIds: localBlocked,
+        notInterestedIds: localNotInterested,
+      });
+      if (cancelled || !isMountedFeedRef.current) return;
+      if (publicRes.data.length > 0) {
+        mergeSupabasePostsIntoState(publicRes.data);
+        setSbSyncErrorBanner(null);
+      }
+      if (!publicRes.ok && publicRes.error && publicRes.error.code !== 'NOT_CONFIGURED') {
+        const detail = formatSupabaseError(publicRes.error);
+        console.warn('[SupabaseFeed] public discovery fetch error:', publicRes.error);
+        setSbSyncErrorBanner(`โหลดโพสต์สาธารณะจาก Supabase ไม่สำเร็จ (${detail})`);
       }
 
+      if (!signedInNow || !viewerUid) return;
+
+      // Stage 2: Confirmed friends/followers & own non-public posts fetched separately
       const friendshipRes = await fetchSupabaseFriendships(viewerUid, { allowNetwork: true });
       const friendIds = getAcceptedFriendIdsFromRows(friendshipRes.data, viewerUid);
       const cloudBlockedIds = getBlockedUserIdsFromRows(friendshipRes.data, viewerUid);
@@ -1494,21 +1524,20 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
         }
       }
 
-      const res = await fetchSupabasePosts(25, {
+      const scopedRes = await fetchSupabaseFriendAndOwnPosts(25, {
         allowNetwork: true,
         viewerUserId: viewerUid,
         friendIds,
         blockedIds: mergedBlocked,
       });
       if (cancelled || !isMountedFeedRef.current) return;
-      if (res.data.length > 0) {
-        mergeSupabasePostsIntoState(res.data);
-        setSbSyncErrorBanner(null);
+      if (scopedRes.data.length > 0) {
+        mergeSupabasePostsIntoState(scopedRes.data);
       }
-      if (!res.ok && res.error && res.error.code !== 'NOT_CONFIGURED') {
-        const detail = formatSupabaseError(res.error);
-        console.warn('[SupabaseFeed] initial fetch error:', res.error);
-        setSbSyncErrorBanner(`โหลดโพสต์จาก Supabase ไม่สำเร็จ (${detail})`);
+      if (!scopedRes.ok && scopedRes.error && scopedRes.error.code !== 'NOT_CONFIGURED') {
+        const detail = formatSupabaseError(scopedRes.error);
+        console.warn('[SupabaseFeed] scoped friends/own fetch error:', scopedRes.error);
+        setSbSyncErrorBanner(`โหลดโพสต์เพื่อน/ส่วนตัวบางส่วนไม่สำเร็จ (${detail})`);
       }
     })();
     return () => {
@@ -1528,42 +1557,66 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
     setSbSyncErrorBanner(null);
     try {
       const viewerUid = resolveActiveViewerUid();
-      const [friendRes, liveRooms] = await Promise.all([
-        viewerUid
-          ? fetchSupabaseFriendships(viewerUid, { allowNetwork: true, forceRefresh: true })
-          : Promise.resolve({ ok: true, data: [], error: null }),
+      const localBlocked = loadBlockedUserIds();
+      const localNotInterested = loadNotInterestedPostIds();
+
+      // Stage 1: Sync strictly public posts first + live rooms in parallel
+      const [publicRes, liveRooms] = await Promise.all([
+        fetchSupabasePublicDiscoveryPosts(25, {
+          forceRefresh: true,
+          blockedIds: localBlocked,
+          notInterestedIds: localNotInterested,
+        }),
         fetchSupabaseLiveRooms({ allowNetwork: true, forceRefresh: true }),
       ]);
-      if (isMountedFeedRef.current) {
-        setSupabaseLiveRooms(liveRooms);
-      }
-      const friendIds = getAcceptedFriendIdsFromRows(friendRes.data, viewerUid);
-      const cloudBlocked = getBlockedUserIdsFromRows(friendRes.data, viewerUid);
-      const mergedBlocked = Array.from(new Set([...loadBlockedUserIds(), ...cloudBlocked]));
-      if (cloudBlocked.length > 0) {
-        saveBlockedUserIds(mergedBlocked);
-        if (isMountedFeedRef.current) setBlockedUserIds(mergedBlocked);
-      }
-      const res = viewerUid
-        ? await refreshSupabaseFeedOnDemand(25, viewerUid, friendIds)
-        : await fetchSupabasePublicDiscoveryPosts(25, {
-            forceRefresh: true,
-            blockedIds: mergedBlocked,
-            notInterestedIds: loadNotInterestedPostIds(),
-          });
       if (!isMountedFeedRef.current) return;
-      if (!res.ok && res.error) {
-        const detail = formatSupabaseError(res.error);
+      setSupabaseLiveRooms(liveRooms);
+
+      let totalAdded = 0;
+      let firstError = !publicRes.ok ? publicRes.error : null;
+      if (publicRes.ok && publicRes.data.length > 0) {
+        totalAdded += mergeSupabasePostsIntoState(publicRes.data);
+      }
+
+      // Stage 2: If signed in, refresh confirmed friendships & layer own/friends posts separately
+      if (viewerUid) {
+        const friendRes = await fetchSupabaseFriendships(viewerUid, {
+          allowNetwork: true,
+          forceRefresh: true,
+        });
+        const friendIds = getAcceptedFriendIdsFromRows(friendRes.data, viewerUid);
+        const cloudBlocked = getBlockedUserIdsFromRows(friendRes.data, viewerUid);
+        const mergedBlocked = Array.from(new Set([...localBlocked, ...cloudBlocked]));
+        if (cloudBlocked.length > 0) {
+          saveBlockedUserIds(mergedBlocked);
+          if (isMountedFeedRef.current) setBlockedUserIds(mergedBlocked);
+        }
+        const scopedRes = await fetchSupabaseFriendAndOwnPosts(25, {
+          allowNetwork: true,
+          forceRefresh: true,
+          viewerUserId: viewerUid,
+          friendIds,
+          blockedIds: mergedBlocked,
+        });
+        if (!isMountedFeedRef.current) return;
+        if (scopedRes.ok && scopedRes.data.length > 0) {
+          totalAdded += mergeSupabasePostsIntoState(scopedRes.data);
+        } else if (!scopedRes.ok && !firstError) {
+          firstError = scopedRes.error;
+        }
+      }
+
+      if (firstError) {
+        const detail = formatSupabaseError(firstError);
         setSbSyncErrorBanner(`ไม่สามารถดึงโพสต์จากคลาวด์ได้ (${detail})`);
         showNotice(`ไม่สามารถดึงโพสต์จากคลาวด์ได้ (${detail})`, 5200);
         return;
       }
       setSbSyncErrorBanner(null);
-      const added = mergeSupabasePostsIntoState(res.data);
-      if ('rateLimited' in res && res.rateLimited) {
+      if (publicRes.rateLimited) {
         showNotice('เพิ่งซิงก์โพสต์ล่าสุดไปแล้ว กรุณารอสักครู่ก่อนรีเฟรชอีกครั้งค่ะ');
-      } else if (added > 0) {
-        showNotice(`ดึงโพสต์ใหม่จากคลาวด์สำเร็จ ${added} รายการ ✨`);
+      } else if (totalAdded > 0) {
+        showNotice(`ดึงโพสต์ใหม่จากคลาวด์สำเร็จ ${totalAdded} รายการ ✨`);
       } else {
         showNotice('ฟีดเป็นข้อมูลล่าสุดแล้วค่ะ ✨');
       }
