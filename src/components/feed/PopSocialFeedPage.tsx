@@ -77,7 +77,7 @@ import {
 } from '../community/pagesAndGroupsTypes';
 import { useAppLanguage } from '../../context/AppLanguageContext';
 import { useAiFeaturesEnabled } from '../../utils/aiPreferenceStore';
-import { getStoredPiSession } from '../../utils/piIntegration';
+import { getStoredPiSession, isAuthenticatedPiSession } from '../../utils/piIntegration';
 import { openLoginModal } from '../EntryChoiceModal';
 import { auth } from '../../firebase';
 import {
@@ -90,6 +90,7 @@ import {
   fetchSupabasePosts,
   fetchSupabaseProfilesByIds,
   fetchSupabasePublicDiscoveryPosts,
+  formatSupabaseError,
   getAcceptedFriendIdsFromRows,
   getBlockedUserIdsFromRows,
   isRealAccountUid,
@@ -100,6 +101,7 @@ import {
   sanitizeMediaUrls,
   saveBlockedUserIds,
   subscribeSupabaseLiveRooms,
+  upsertSupabaseProfile,
   type SupabaseLiveRoomRecord,
   type SupabasePostRecord,
 } from '../../lib/supabaseClient';
@@ -1277,6 +1279,7 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
         !draftMediaItems.some((m) => m.kind === 'video')
           ? { ...draftPhotoMotion }
           : undefined,
+      privacy: 'public',
       likesCount: 1,
       likedByMe: true,
       myReaction: 'heart',
@@ -1337,6 +1340,7 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
   };
 
   const [isSyncingSupabaseFeed, setIsSyncingSupabaseFeed] = useState(false);
+  const [sbSyncErrorBanner, setSbSyncErrorBanner] = useState<string | null>(null);
 
   const mapSupabasePostToFeedPost = (row: SupabasePostRecord): FeedPost => {
     const createdAtMs = row.created_at ? Date.parse(row.created_at) : Date.now();
@@ -1441,7 +1445,7 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
 
   const resolveActiveViewerUid = (): string | null => {
     const piSess = getStoredPiSession();
-    if (piSess?.verified && !piSess.isFallback && isRealAccountUid(piSess.uid)) return piSess.uid;
+    if (isAuthenticatedPiSession(piSess) && isRealAccountUid(piSess.uid)) return piSess.uid;
     if (auth.currentUser?.uid && isRealAccountUid(auth.currentUser.uid)) return auth.currentUser.uid;
     if (isRealAccountUid(currentUserId)) return currentUserId;
     return null;
@@ -1454,7 +1458,7 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
   useEffect(() => {
     if (!isSupabaseConfigured()) return;
     const piSess = getStoredPiSession();
-    const signedInNow = Boolean(isCloudSynced || (piSess?.verified && !piSess.isFallback));
+    const signedInNow = Boolean(isCloudSynced || isAuthenticatedPiSession(piSess));
     const viewerUid = resolveActiveViewerUid();
     let cancelled = false;
     void (async () => {
@@ -1469,9 +1473,12 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
         if (cancelled || !isMountedFeedRef.current) return;
         if (publicRes.data.length > 0) {
           mergeSupabasePostsIntoState(publicRes.data);
+          setSbSyncErrorBanner(null);
         }
-        if (!publicRes.ok && publicRes.error) {
+        if (!publicRes.ok && publicRes.error && publicRes.error.code !== 'NOT_CONFIGURED') {
+          const detail = formatSupabaseError(publicRes.error);
           console.warn('[SupabaseFeed] public discovery fetch error:', publicRes.error);
+          setSbSyncErrorBanner(`โหลดโพสต์สาธารณะจาก Supabase ไม่สำเร็จ (${detail})`);
         }
         return;
       }
@@ -1496,9 +1503,12 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
       if (cancelled || !isMountedFeedRef.current) return;
       if (res.data.length > 0) {
         mergeSupabasePostsIntoState(res.data);
+        setSbSyncErrorBanner(null);
       }
-      if (!res.ok && res.error) {
+      if (!res.ok && res.error && res.error.code !== 'NOT_CONFIGURED') {
+        const detail = formatSupabaseError(res.error);
         console.warn('[SupabaseFeed] initial fetch error:', res.error);
+        setSbSyncErrorBanner(`โหลดโพสต์จาก Supabase ไม่สำเร็จ (${detail})`);
       }
     })();
     return () => {
@@ -1507,8 +1517,15 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
   }, [isCloudSynced]);
 
   const handleManualSupabaseRefresh = async () => {
-    if (isSyncingSupabaseFeed || !isSupabaseConfigured()) return;
+    if (isSyncingSupabaseFeed) return;
+    if (!isSupabaseConfigured()) {
+      const msg = 'ยังไม่ได้ตั้งค่าตัวแปรเชื่อมต่อ Supabase (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY)';
+      setSbSyncErrorBanner(msg);
+      showNotice(msg, 4500);
+      return;
+    }
     setIsSyncingSupabaseFeed(true);
+    setSbSyncErrorBanner(null);
     try {
       const viewerUid = resolveActiveViewerUid();
       const [friendRes, liveRooms] = await Promise.all([
@@ -1536,9 +1553,12 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
           });
       if (!isMountedFeedRef.current) return;
       if (!res.ok && res.error) {
-        showNotice(`ไม่สามารถดึงโพสต์จากคลาวด์ได้ (${res.error.code}: ${res.error.message})`, 4500);
+        const detail = formatSupabaseError(res.error);
+        setSbSyncErrorBanner(`ไม่สามารถดึงโพสต์จากคลาวด์ได้ (${detail})`);
+        showNotice(`ไม่สามารถดึงโพสต์จากคลาวด์ได้ (${detail})`, 5200);
         return;
       }
+      setSbSyncErrorBanner(null);
       const added = mergeSupabasePostsIntoState(res.data);
       if ('rateLimited' in res && res.rateLimited) {
         showNotice('เพิ่งซิงก์โพสต์ล่าสุดไปแล้ว กรุณารอสักครู่ก่อนรีเฟรชอีกครั้งค่ะ');
@@ -1556,41 +1576,73 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
     e.preventDefault();
     e.stopPropagation();
     const piSession = getStoredPiSession();
-    const isSignedIn = Boolean(isCloudSynced || (piSession?.verified && !piSession.isFallback));
+    const isPiAuthed = isAuthenticatedPiSession(piSession);
+    const isSignedIn = Boolean(isCloudSynced || isPiAuthed || auth.currentUser?.uid);
     if (!isSignedIn) {
       openLoginModal('กรุณาเข้าสู่ระบบด้วย Pi Network หรือบัญชี Google ก่อนโพสต์ข้อความนะคะ');
       return;
     }
     const published = publishDraftPost();
-    if (published && isSupabaseConfigured()) {
-      const realAuthorId =
-        (piSession?.verified && !piSession.isFallback && isRealAccountUid(piSession.uid)
-          ? piSession.uid
-          : null) ||
-        (auth.currentUser?.uid && isRealAccountUid(auth.currentUser.uid)
-          ? auth.currentUser.uid
-          : null) ||
-        currentUserId;
-      const safeHttpsMedia = sanitizeMediaUrls((published.media ?? []).map((m) => m.url));
-      if (isRealAccountUid(realAuthorId)) {
-        void createSupabasePost({
-          id: published.id,
-          author_id: realAuthorId,
-          author_name: effectiveUser.displayName,
-          author_avatar_url: effectiveUser.avatarUrl,
-          content: published.content || '',
-          media_urls: safeHttpsMedia.length > 0 ? safeHttpsMedia : null,
-          privacy: published.privacy || 'public',
-        }).then((res) => {
-          if (!res.ok && res.error) {
-            showNotice(
-              `บันทึกบนเครื่องแล้ว แต่ส่งขึ้น Supabase ไม่สำเร็จ (${res.error.code}: ${res.error.message})`,
-              4500
-            );
-          }
-        });
-      }
+    if (!published) return;
+    if (!isSupabaseConfigured()) {
+      const msg = 'บันทึกโพสต์บนเครื่องแล้ว แต่ยังไม่ได้ตั้งค่า Supabase (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY)';
+      setSbSyncErrorBanner(msg);
+      showNotice(msg, 4800);
+      return;
     }
+    const realAuthorId =
+      (isPiAuthed && isRealAccountUid(piSession.uid) ? piSession.uid : null) ||
+      (auth.currentUser?.uid && isRealAccountUid(auth.currentUser.uid)
+        ? auth.currentUser.uid
+        : null) ||
+      currentUserId;
+    if (!isRealAccountUid(realAuthorId)) {
+      const msg = `บันทึกโพสต์บนเครื่องแล้ว แต่ข้ามการส่งขึ้น Supabase เนื่องจากไม่พบรหัสบัญชีจริง (author_id="${realAuthorId}")`;
+      setSbSyncErrorBanner(msg);
+      showNotice(msg, 4800);
+      return;
+    }
+    const rawMediaUrls = (published.media ?? []).map((m) => m.url);
+    const safeHttpsMedia = sanitizeMediaUrls(rawMediaUrls);
+    const hadLocalOnlyMedia = rawMediaUrls.length > 0 && safeHttpsMedia.length < rawMediaUrls.length;
+    setSbSyncErrorBanner(null);
+    void (async () => {
+      // Ensure author profile row exists before inserting post (prevents FK errors on first post from Feed)
+      const profRes = await upsertSupabaseProfile({
+        id: realAuthorId,
+        username: isPiAuthed ? piSession.username : undefined,
+        display_name: effectiveUser.displayName,
+        role_title: effectiveUser.roleTitle,
+        avatar_url: effectiveUser.avatarUrl,
+        auth_provider: isPiAuthed ? 'pi_network' : 'google',
+      });
+      if (!profRes.ok && profRes.error) {
+        console.warn('[SupabaseProfile] feed upsert error:', profRes.error);
+      }
+      const res = await createSupabasePost({
+        id: published.id,
+        author_id: realAuthorId,
+        author_name: effectiveUser.displayName,
+        author_avatar_url: effectiveUser.avatarUrl,
+        content: published.content || '',
+        media_urls: safeHttpsMedia.length > 0 ? safeHttpsMedia : null,
+        privacy: published.privacy || 'public',
+      });
+      if (!isMountedFeedRef.current) return;
+      if (!res.ok && res.error) {
+        const detail = formatSupabaseError(res.error);
+        setSbSyncErrorBanner(`บันทึกบนเครื่องแล้ว แต่ส่งขึ้น Supabase ไม่สำเร็จ (${detail})`);
+        showNotice(`ส่งโพสต์ขึ้น Supabase ไม่สำเร็จ (${detail})`, 5500);
+        return;
+      }
+      setSbSyncErrorBanner(null);
+      if (hadLocalOnlyMedia) {
+        showNotice(
+          'ส่งข้อความโพสต์ขึ้น Supabase แล้ว (สื่อในเครื่อง blob/data จะยังแสดงเฉพาะบนอุปกรณ์นี้)',
+          4500
+        );
+      }
+    })();
   };
 
   const handleToggleFollow = (postId: string) => {
@@ -2535,6 +2587,23 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
                 </button>
               </div>
             </div>
+
+            {sbSyncErrorBanner && (
+              <div
+                role="alert"
+                className="flex items-start justify-between gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-[11.5px] font-semibold text-rose-800 leading-relaxed"
+              >
+                <span className="break-words min-w-0">⚠️ {sbSyncErrorBanner}</span>
+                <button
+                  type="button"
+                  onClick={() => setSbSyncErrorBanner(null)}
+                  className="text-rose-600 hover:text-rose-900 font-bold shrink-0 cursor-pointer"
+                  aria-label="ปิดการแจ้งเตือนข้อผิดพลาด Supabase"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
 
             <div className="flex items-start gap-3.5 sm:gap-4 overflow-x-auto pb-2 pt-0.5 px-0.5">
               {combinedLiveStreamers.map((streamer) => (

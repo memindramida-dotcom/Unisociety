@@ -45,6 +45,8 @@ import { PWAInstallHubBanner } from './components/pwa/PWAInstallHubBanner';
 import { EntryChoiceModal, OPEN_LOGIN_MODAL_EVENT } from './components/EntryChoiceModal';
 import { FirstTimeWelcomeModal } from './components/FirstTimeWelcomeModal';
 import {
+  isAuthenticatedPiSession,
+  isServerVerifiedPiSession,
   subscribePiSession,
   type PiUserSession,
 } from './utils/piIntegration';
@@ -170,9 +172,11 @@ const UniSocietyAppShell: React.FC = () => {
     setEntryChoiceOpen(false);
     setLoginModalReason(undefined);
     setWelcomeAccepted(true);
-    updateLiveSystemContext({ kycStatus: 'verified' });
+    if (isServerVerifiedPiSession(session)) {
+      updateLiveSystemContext({ kycStatus: 'verified' });
+    }
     void syncPublicProfileNow();
-    if (session.verified && !session.isFallback && isRealAccountUid(session.uid)) {
+    if (isAuthenticatedPiSession(session) && isRealAccountUid(session.uid)) {
       const latest = latestUserRef.current;
       void syncSupabaseOnLogin({
         id: session.uid,

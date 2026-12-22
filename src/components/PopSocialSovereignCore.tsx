@@ -646,7 +646,7 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
   const [piUsername, setPiUsername] = useState<string | null>(() => getPiUsername());
 
   useEffect(() => {
-    initPiSDK(true);
+    initPiSDK();
     return subscribePiSession((session) => {
       setPiUsername(session?.username ?? null);
     });

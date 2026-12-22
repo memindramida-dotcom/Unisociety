@@ -293,6 +293,17 @@ function toSupabaseError(err: unknown, fallbackCode = 'UNKNOWN_ERROR'): Supabase
   return { code: fallbackCode, message: 'เกิดข้อผิดพลาดในการเชื่อมต่อฐานข้อมูล', details: null, hint: null };
 }
 
+/**
+ * Formats Supabase errors concisely with `code`, `message`, `details`, and `hint` for visible UI banners.
+ */
+export function formatSupabaseError(error?: SupabaseErrorInfo | null): string {
+  if (!error) return 'เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ';
+  const parts = [`${error.code}: ${error.message}`];
+  if (error.details) parts.push(`details: ${error.details}`);
+  if (error.hint) parts.push(`hint: ${error.hint}`);
+  return parts.join(' | ');
+}
+
 function logSupabaseDiagnostic(scope: string, error: SupabaseErrorInfo): void {
   if (typeof console === 'undefined') return;
   const isRlsOrAuth =
@@ -1049,19 +1060,41 @@ export async function createSupabasePost(
     return { ok: false, data: null, error: { code: 'INVALID_UID', message: 'ต้องเข้าสู่ระบบด้วยบัญชีจริงก่อนโพสต์ค่ะ' } };
   }
   const safeMedia = sanitizeMediaUrls(post.media_urls);
+  const safeContent = typeof post.content === 'string' ? post.content.trim() : '';
+  if (!safeContent && safeMedia.length === 0) {
+    return {
+      ok: false,
+      data: null,
+      error: {
+        code: 'LOCAL_MEDIA_ONLY',
+        message: 'โพสต์นี้มีเฉพาะสื่อในเครื่อง (blob/data) ที่ยังไม่อัปโหลดขึ้นคลาวด์ กรุณาเพิ่มข้อความเพื่อบันทึกขึ้น Supabase ค่ะ',
+      },
+    };
+  }
   const safeAvatar =
     typeof post.author_avatar_url === 'string' && /^https?:\/\//i.test(post.author_avatar_url.trim())
       ? post.author_avatar_url.trim()
       : null;
+  const safeAuthorName =
+    typeof post.author_name === 'string' && post.author_name.trim()
+      ? post.author_name.trim().slice(0, 120)
+      : null;
+  const safePrivacy =
+    typeof post.privacy === 'string' && post.privacy.trim()
+      ? post.privacy.trim().toLowerCase()
+      : 'public';
   const optimistic: SupabasePostRecord = {
-    ...post,
+    id: typeof post.id === 'string' && post.id.trim() ? post.id.trim() : undefined,
+    author_id: post.author_id.trim(),
+    author_name: safeAuthorName,
     author_avatar_url: safeAvatar,
+    content: safeContent,
     media_urls: safeMedia.length > 0 ? safeMedia : null,
-    privacy: post.privacy || 'public',
+    privacy: safePrivacy,
     created_at: new Date().toISOString(),
   };
   if (!supabase) {
-    return { ok: false, data: null, error: { code: 'NOT_CONFIGURED', message: 'Supabase ยังไม่ได้ตั้งค่า' } };
+    return { ok: false, data: null, error: { code: 'NOT_CONFIGURED', message: 'Supabase ยังไม่ได้ตั้งค่าตัวแปร VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY' } };
   }
   try {
     const { data, error } = await supabase

@@ -101,6 +101,8 @@ import AutoBeautyProfileEngine from '../AutoBeautyProfileEngine';
 import {
   getStoredPiSession,
   initPiSDK,
+  isAuthenticatedPiSession,
+  isServerVerifiedPiSession,
   loginWithPi,
   subscribePiSession,
   type PiUserSession,
@@ -113,6 +115,7 @@ import {
   fetchSupabaseFriendships,
   fetchSupabasePosts,
   fetchSupabaseProfilesByIds,
+  formatSupabaseError,
   getAcceptedFriendIdsFromRows,
   getBlockedUserIdsFromRows,
   isRealAccountUid,
@@ -310,19 +313,22 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
   const [piSession, setPiSession] = useState<PiUserSession | null>(() => getStoredPiSession());
   const [piLoggingIn, setPiLoggingIn] = useState(false);
 
+  const isPiAuthed = isAuthenticatedPiSession(piSession);
+  const isPiServerVerified = isServerVerifiedPiSession(piSession);
+
   const isSignedInAccount = Boolean(
-    isCloudSynced || (piSession?.verified && !piSession.isFallback)
+    isCloudSynced || isPiAuthed || auth.currentUser?.uid
   );
 
   const resolvedAccountUid = useMemo(() => {
-    if (piSession?.verified && !piSession.isFallback && isRealAccountUid(piSession.uid)) {
+    if (isPiAuthed && isRealAccountUid(piSession.uid)) {
       return piSession.uid;
     }
     if (auth.currentUser?.uid && isRealAccountUid(auth.currentUser.uid)) {
       return auth.currentUser.uid;
     }
     return currentUserId;
-  }, [piSession, currentUserId, isCloudSynced]);
+  }, [isPiAuthed, piSession, currentUserId, isCloudSynced]);
 
   // Supabase Cross-Device Friends Search & Requests (strictly skipped for Guest users)
   const [sbSearchQuery, setSbSearchQuery] = useState('');
@@ -335,6 +341,7 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
   const [sbFriendsLoading, setSbFriendsLoading] = useState(false);
   const [sbFriendsError, setSbFriendsError] = useState<string | null>(null);
   const [sbPostsSyncing, setSbPostsSyncing] = useState(false);
+  const [sbPostsErrorBanner, setSbPostsErrorBanner] = useState<string | null>(null);
   const [localBlockedIds, setLocalBlockedIds] = useState<string[]>(() => loadBlockedUserIds());
   const [profileHeaderMenuOpen, setProfileHeaderMenuOpen] = useState(false);
   const [cloudFriendMenuId, setCloudFriendMenuId] = useState<string | null>(null);
@@ -347,7 +354,7 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
   } | null>(null);
 
   useEffect(() => {
-    initPiSDK(true);
+    initPiSDK();
     const unsubscribe = subscribePiSession((nextSession) => {
       setPiSession(nextSession);
     });
@@ -407,8 +414,16 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     setPiLoggingIn(true);
     try {
       const result = await loginWithPi();
+      if (!result.ok || !result.user || result.user.isFallback) {
+        showNotice(
+          result.errorMessage ||
+            'ไม่สามารถเชื่อมต่อบัญชี Pi Network ได้ กรุณาเปิดผ่านแอป Pi Browser ค่ะ',
+          4800
+        );
+        return;
+      }
       setPiSession(result.user);
-      if (result.user.verified && !result.user.isFallback) {
+      if (isServerVerifiedPiSession(result.user)) {
         savePermanentVerifiedAccount({
           accountId: result.user.uid,
           displayName: effectiveUser.displayName || `@${result.user.username}`,
@@ -422,8 +437,12 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
           verifiedAt: Date.now(),
           verificationToken: `pi_verified_${result.user.uid}`,
         });
+        showNotice(`ยืนยันตัวตนผ่าน Pi แล้ว (@${result.user.username})`);
+      } else {
+        showNotice(
+          `เชื่อมต่อบัญชี Pi จริงแล้ว (@${result.user.username}) — สถานะรอตรวจสอบเซิร์ฟเวอร์`
+        );
       }
-      showNotice(`ยืนยันตัวตนผ่าน Pi แล้ว (@${result.user.username})`);
     } finally {
       setPiLoggingIn(false);
     }
@@ -1021,8 +1040,15 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
   };
 
   const handleSyncProfilePostsFromSupabase = async () => {
-    if (!isSignedInAccount || !isSupabaseConfigured() || sbPostsSyncing) return;
+    if (!isSignedInAccount || sbPostsSyncing) return;
+    if (!isSupabaseConfigured()) {
+      const msg = 'ยังไม่ได้ตั้งค่าตัวแปรเชื่อมต่อ Supabase (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY)';
+      setSbPostsErrorBanner(msg);
+      showNotice(msg, 4500);
+      return;
+    }
     setSbPostsSyncing(true);
+    setSbPostsErrorBanner(null);
     try {
       const viewerUid = isRealAccountUid(resolvedAccountUid) ? resolvedAccountUid : null;
       const friendIds = getAcceptedFriendIdsFromRows(sbFriendships, viewerUid);
@@ -1033,9 +1059,12 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
         friendIds,
       });
       if (!res.ok && res.error) {
-        showNotice(`ซิงก์โพสต์ไม่สำเร็จ (${res.error.code}: ${res.error.message})`, 4200);
+        const detail = formatSupabaseError(res.error);
+        setSbPostsErrorBanner(`ซิงก์โพสต์ไม่สำเร็จ (${detail})`);
+        showNotice(`ซิงก์โพสต์ไม่สำเร็จ (${detail})`, 5200);
         return;
       }
+      setSbPostsErrorBanner(null);
       const rows = res.data;
       if (rows.length === 0) {
         showNotice('ยังไม่มีโพสต์เพิ่มเติมบนคลาวด์ค่ะ');
@@ -1360,36 +1389,54 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     };
     setNowMs(profileScopedPost.createdAt ?? Date.now());
     const syncPromise = upsertPost(profileScopedPost, true);
-    if (isSupabaseConfigured() && isRealAccountUid(resolvedAccountUid)) {
-      const safeMediaUrls = sanitizeMediaUrls((profileScopedPost.media ?? []).map((m) => m.url));
-      void upsertSupabaseProfile({
-        id: resolvedAccountUid,
-        username: piSession?.verified && !piSession.isFallback ? piSession.username : undefined,
-        display_name: effectiveUser.displayName,
-        role_title: effectiveUser.roleTitle,
-        avatar_url: effectiveUser.avatarUrl,
-        auth_provider: piSession?.verified && !piSession.isFallback ? 'pi_network' : 'google',
-      }).then((profRes) => {
+    if (!isSupabaseConfigured()) {
+      const msg = 'บันทึกโพสต์บนเครื่องแล้ว แต่ยังไม่ได้ตั้งค่า Supabase (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY)';
+      setSbPostsErrorBanner(msg);
+      showNotice(msg, 4800);
+    } else if (!isRealAccountUid(resolvedAccountUid)) {
+      const msg = `บันทึกโพสต์บนเครื่องแล้ว แต่ข้ามการส่งขึ้น Supabase เนื่องจากไม่พบรหัสบัญชีจริง (author_id="${resolvedAccountUid}")`;
+      setSbPostsErrorBanner(msg);
+      showNotice(msg, 4800);
+    } else {
+      const rawMediaUrls = (profileScopedPost.media ?? []).map((m) => m.url);
+      const safeMediaUrls = sanitizeMediaUrls(rawMediaUrls);
+      const hadLocalOnlyMedia = rawMediaUrls.length > 0 && safeMediaUrls.length < rawMediaUrls.length;
+      setSbPostsErrorBanner(null);
+      void (async () => {
+        const profRes = await upsertSupabaseProfile({
+          id: resolvedAccountUid,
+          username: isPiAuthed ? piSession.username : undefined,
+          display_name: effectiveUser.displayName,
+          role_title: effectiveUser.roleTitle,
+          avatar_url: effectiveUser.avatarUrl,
+          auth_provider: isPiAuthed ? 'pi_network' : 'google',
+        });
         if (!profRes.ok && profRes.error) {
           console.warn('[SupabaseProfile] upsert error:', profRes.error);
         }
-      });
-      void createSupabasePost({
-        id: profileScopedPost.id,
-        author_id: resolvedAccountUid,
-        author_name: effectiveUser.displayName,
-        author_avatar_url: effectiveUser.avatarUrl,
-        content: profileScopedPost.content || '',
-        media_urls: safeMediaUrls.length > 0 ? safeMediaUrls : null,
-        privacy: profileScopedPost.privacy || 'public',
-      }).then((postRes) => {
+        const postRes = await createSupabasePost({
+          id: profileScopedPost.id,
+          author_id: resolvedAccountUid,
+          author_name: effectiveUser.displayName,
+          author_avatar_url: effectiveUser.avatarUrl,
+          content: profileScopedPost.content || '',
+          media_urls: safeMediaUrls.length > 0 ? safeMediaUrls : null,
+          privacy: profileScopedPost.privacy || 'public',
+        });
         if (!postRes.ok && postRes.error) {
+          const detail = formatSupabaseError(postRes.error);
+          setSbPostsErrorBanner(`บันทึกบนเครื่องแล้ว แต่ส่งขึ้น Supabase ไม่สำเร็จ (${detail})`);
+          showNotice(`ส่งโพสต์ขึ้น Supabase ไม่สำเร็จ (${detail})`, 5500);
+          return;
+        }
+        setSbPostsErrorBanner(null);
+        if (hadLocalOnlyMedia) {
           showNotice(
-            `บันทึกบนเครื่องแล้ว แต่ส่งขึ้น Supabase ไม่สำเร็จ (${postRes.error.code}: ${postRes.error.message})`,
+            'ส่งข้อความโพสต์ขึ้น Supabase แล้ว (สื่อในเครื่อง blob/data จะยังแสดงเฉพาะบนอุปกรณ์นี้)',
             4500
           );
         }
-      });
+      })();
     }
     const baseMsg = 'เผยแพร่โพสต์บนหน้าโปรไฟล์ของคุณแล้ว (กดปุ่ม “แชร์” หากต้องการส่งขึ้นหน้าฟีดหลัก)';
     if (isCloudSynced) {
@@ -2426,7 +2473,13 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
                             className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#E9F5EE] text-[#1B4332] border border-[#D4AF37]/70 hover:bg-[#DCF0E4] transition-colors cursor-pointer disabled:opacity-60"
                           >
                             <BadgeCheck className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
-                            <span>{piLoggingIn ? 'กำลังตรวจสอบ Pi...' : 'ยืนยันตัวตนผ่าน Pi แล้ว'}</span>
+                            <span>
+                              {piLoggingIn
+                                ? 'กำลังตรวจสอบ Pi...'
+                                : isPiServerVerified
+                                  ? 'ยืนยันตัวตนผ่าน Pi แล้ว'
+                                  : 'เชื่อมต่อ Pi แล้ว (รอตรวจเซิร์ฟเวอร์)'}
+                            </span>
                           </button>
                         </>
                       ) : (
@@ -3097,6 +3150,22 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
                       </button>
                     )}
                   </div>
+                  {sbPostsErrorBanner && (
+                    <div
+                      role="alert"
+                      className="w-full flex items-start justify-between gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-[11.5px] font-semibold text-rose-800 leading-relaxed"
+                    >
+                      <span className="break-words min-w-0">⚠️ {sbPostsErrorBanner}</span>
+                      <button
+                        type="button"
+                        onClick={() => setSbPostsErrorBanner(null)}
+                        className="text-rose-600 hover:text-rose-900 font-bold shrink-0 cursor-pointer"
+                        aria-label="ปิดการแจ้งเตือนข้อผิดพลาด Supabase"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center gap-1.5">
                     {(
                       [

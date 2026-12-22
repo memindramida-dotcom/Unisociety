@@ -74,23 +74,27 @@ export const EntryChoiceModal: React.FC<EntryChoiceModalProps> = ({
     clearSyncError();
     try {
       const result = await loginWithPi();
-      if (result.user.isFallback || !result.user.verified) {
+      if (!result.ok || !result.user || result.user.isFallback) {
         setPiNotice(
-          'กำลังใช้งานนอกแอป Pi Browser — สามารถเลือก "เข้าสู่ระบบด้วยบัญชี Google" ด้านล่าง หรือเปิดผ่านแอป Pi Browser ได้ค่ะ'
+          result.errorMessage ||
+            'กำลังใช้งานนอกแอป Pi Browser — สามารถเลือก "เข้าสู่ระบบด้วยบัญชี Google" ด้านล่าง หรือเปิดผ่านแอป Pi Browser ได้ค่ะ'
         );
         return;
       }
-      savePermanentVerifiedAccount({
-        accountId: result.user.uid,
-        displayName: `@${result.user.username}`,
-        roleTitle: 'Pioneer สมาชิก UniSociety (Pi KYC Verified)',
-        verified: true,
-        verifiedMethod: 'pi_network',
-        kycBadge: 'verify',
-        piUsername: result.user.username,
-        verifiedAt: Date.now(),
-        verificationToken: `pi_verified_${result.user.uid}`,
-      });
+      const isServerVerified = result.user.serverVerified === true && result.user.verified === true;
+      if (isServerVerified) {
+        savePermanentVerifiedAccount({
+          accountId: result.user.uid,
+          displayName: `@${result.user.username}`,
+          roleTitle: 'Pioneer สมาชิก UniSociety (Pi KYC Verified)',
+          verified: true,
+          verifiedMethod: 'pi_network',
+          kycBadge: 'verify',
+          piUsername: result.user.username,
+          verifiedAt: Date.now(),
+          verificationToken: `pi_verified_${result.user.uid}`,
+        });
+      }
       markLegalConsentAccepted();
       clearJustAcceptedFlag();
       onPiLoginSuccess(result.user);

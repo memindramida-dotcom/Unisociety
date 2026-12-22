@@ -5,10 +5,10 @@ import {initPiSDK} from './utils/piIntegration';
 
 // Register Standalone PWA Offline-First Service Worker & initialize Pi SDK v2.0 safely
 if (typeof window !== 'undefined') {
-  initPiSDK(true);
+  initPiSDK();
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-      initPiSDK(true);
+      initPiSDK();
       navigator.serviceWorker
         .register('/sw.js', {scope: '/'})
         .then((reg) => {

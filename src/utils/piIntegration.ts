@@ -84,17 +84,32 @@ declare global {
   }
 }
 
+export type PiLoginErrorCode =
+  | 'NOT_PI_BROWSER'
+  | 'SDK_UNAVAILABLE'
+  | 'USER_CANCELLED'
+  | 'TIMEOUT'
+  | 'TOKEN_REJECTED'
+  | 'INVALID_PAYLOAD'
+  | 'SDK_ERROR';
+
 export interface PiUserSession {
   uid: string;
   username: string;
+  /** True strictly when verified by server or explicit verified session; never faked on Static Assets. */
   verified: boolean;
+  /** True strictly when verified against server-side /api/pi/verify (api.minepi.com/v2/me). */
+  serverVerified?: boolean;
   isFallback: boolean;
   connectedAt: string;
 }
 
 export interface PiLoginResponse {
-  user: PiUserSession;
+  ok: boolean;
+  user: PiUserSession | null;
   incompletePayment: PiPaymentDTO | null;
+  errorCode?: PiLoginErrorCode;
+  errorMessage?: string;
 }
 
 export interface PiPaymentResult {
@@ -104,10 +119,57 @@ export interface PiPaymentResult {
   error?: string;
 }
 
+const envMeta =
+  typeof import.meta !== 'undefined' && (import.meta as { env?: Record<string, string> }).env
+    ? (import.meta as { env: Record<string, string> }).env
+    : {};
+
+/**
+ * Returns default Pi SDK sandbox mode:
+ * - Mainnet (`false`) by default in production and builds.
+ * - Testnet (`true`) ONLY when `VITE_PI_SANDBOX=true` is explicitly configured.
+ */
+export function getDefaultPiSandboxMode(): boolean {
+  return String(envMeta.VITE_PI_SANDBOX || '').trim().toLowerCase() === 'true';
+}
+
+/**
+ * True ONLY when a real server API for `/api/pi/*` is configured (never fires 404 fetches on Static Assets).
+ */
+export function isPiServerApiEnabled(): boolean {
+  return (
+    String(envMeta.VITE_ENABLE_SERVER_API || '').trim().toLowerCase() === 'true' ||
+    Boolean(String(envMeta.VITE_PI_API_BASE_URL || '').trim())
+  );
+}
+
+function resolvePiApiUrl(path: string): string {
+  const base = String(envMeta.VITE_PI_API_BASE_URL || '').trim().replace(/\/+$/, '');
+  return base ? `${base}${path}` : path;
+}
+
+/**
+ * True when session represents a real Pi SDK-authenticated Pioneer (even on Static Assets without backend verify).
+ * Use `isServerVerifiedPiSession` strictly before elevating KYC/Verified badges.
+ */
+export function isAuthenticatedPiSession(session?: PiUserSession | null): session is PiUserSession {
+  if (!session || session.isFallback) return false;
+  const cleanUser = sanitizePiUsername(session.username);
+  const cleanUid = typeof session.uid === 'string' ? session.uid.trim() : '';
+  return Boolean(cleanUser && cleanUid && cleanUid !== 'pi-preview-pioneer-001');
+}
+
+/**
+ * True strictly when the Pi session has been verified server-side.
+ */
+export function isServerVerifiedPiSession(session?: PiUserSession | null): boolean {
+  return Boolean(isAuthenticatedPiSession(session) && session.serverVerified === true && session.verified === true);
+}
+
 // Keep Pi access tokens strictly in volatile memory (never written to localStorage/sessionStorage)
 let inMemoryPiAccessToken: string | null = null;
 let piSdkInitialized = false;
-let piSdkSandboxMode = true;
+let piSdkSandboxMode = getDefaultPiSandboxMode();
 
 type PiSessionListener = (session: PiUserSession | null) => void;
 const sessionListeners = new Set<PiSessionListener>();
@@ -158,10 +220,12 @@ export function getStoredPiSession(): PiUserSession | null {
     if (!cleanUsername || typeof parsed?.uid !== 'string' || !parsed.uid.trim()) {
       return null;
     }
+    const serverVerified = parsed.serverVerified === true;
     return {
       uid: parsed.uid.trim().slice(0, 80),
       username: cleanUsername,
-      verified: Boolean(parsed.verified),
+      verified: Boolean(parsed.verified && serverVerified),
+      serverVerified,
       isFallback: Boolean(parsed.isFallback),
       connectedAt:
         typeof parsed.connectedAt === 'string' && parsed.connectedAt
@@ -177,10 +241,12 @@ function persistPiSession(session: PiUserSession): void {
   if (typeof window === 'undefined') return;
   try {
     // Store only public display fields — NEVER store accessToken
+    const serverVerified = session.serverVerified === true;
     const safeRecord: PiUserSession = {
       uid: session.uid.trim().slice(0, 80),
       username: sanitizePiUsername(session.username) || DEFAULT_FALLBACK_USERNAME,
-      verified: Boolean(session.verified),
+      verified: Boolean(session.verified && serverVerified),
+      serverVerified,
       isFallback: Boolean(session.isFallback),
       connectedAt: session.connectedAt,
     };
@@ -231,40 +297,89 @@ export function clearPiSession(): void {
 }
 
 /**
- * Initializes the official Pi SDK v2.0 safely.
- * Returns true if window.Pi is available and initialized; false outside Pi SDK availability.
+ * Waits briefly for `window.Pi` loaded by `https://sdk.minepi.com/pi-sdk.js`.
  */
-export function initPiSDK(sandbox = true): boolean {
+export async function waitForPiSdk(timeoutMs = 3500): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  if (window.Pi && typeof window.Pi.init === 'function') return true;
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    await new Promise((resolve) => window.setTimeout(resolve, 120));
+    if (window.Pi && typeof window.Pi.init === 'function') return true;
+  }
+  return Boolean(window.Pi && typeof window.Pi.init === 'function');
+}
+
+/**
+ * Initializes the official Pi SDK v2.0 safely.
+ * Defaults to `getDefaultPiSandboxMode()` (Mainnet unless `VITE_PI_SANDBOX=true`).
+ */
+export function initPiSDK(sandbox?: boolean): boolean {
   if (typeof window === 'undefined') return false;
   if (!window.Pi || typeof window.Pi.init !== 'function') {
     return false;
   }
+  const effectiveSandbox = typeof sandbox === 'boolean' ? sandbox : getDefaultPiSandboxMode();
 
-  if (piSdkInitialized && piSdkSandboxMode === sandbox) {
+  if (piSdkInitialized && piSdkSandboxMode === effectiveSandbox) {
     return true;
   }
 
   try {
-    window.Pi.init({ version: '2.0', sandbox });
+    window.Pi.init({ version: '2.0', sandbox: effectiveSandbox });
     piSdkInitialized = true;
-    piSdkSandboxMode = sandbox;
+    piSdkSandboxMode = effectiveSandbox;
     return true;
   } catch {
     return false;
   }
 }
 
-function buildFallbackPiSession(): PiUserSession {
-  const existing = getStoredPiSession();
-  if (existing && existing.username) {
-    return existing;
+function classifyPiAuthError(err: unknown): { code: PiLoginErrorCode; message: string } {
+  const raw =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'string'
+        ? err
+        : err && typeof err === 'object' && 'message' in err
+          ? String((err as { message?: unknown }).message ?? '')
+          : '';
+  // Strip any accidental bearer/token strings from error message before displaying
+  const sanitized = raw
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, '[redacted]')
+    .replace(/accessToken["']?\s*[:=]\s*["']?[A-Za-z0-9._-]+/gi, 'accessToken=[redacted]')
+    .trim()
+    .slice(0, 180);
+
+  if (sanitized === 'PI_AUTH_TIMEOUT') {
+    return {
+      code: 'TIMEOUT',
+      message: 'หมดเวลารอการตอบกลับจาก Pi Network กรุณาลองกดเข้าสู่ระบบใหม่อีกครั้งค่ะ',
+    };
+  }
+  if (sanitized === 'PI_TOKEN_REJECTED') {
+    return {
+      code: 'TOKEN_REJECTED',
+      message: 'เซิร์ฟเวอร์ตรวจสอบโทเค็น Pi ไม่ผ่าน กรุณาเข้าสู่ระบบใหม่อีกครั้งค่ะ',
+    };
+  }
+  if (sanitized === 'PI_AUTH_INVALID_PAYLOAD') {
+    return {
+      code: 'INVALID_PAYLOAD',
+      message: 'Pi SDK ไม่ส่งข้อมูลบัญชี (uid / username) กลับมาครบถ้วน กรุณาลองใหม่อีกครั้งค่ะ',
+    };
+  }
+  if (/cancel|dismiss|closed|denied|abort/i.test(sanitized)) {
+    return {
+      code: 'USER_CANCELLED',
+      message: 'คุณยกเลิกการเข้าสู่ระบบด้วย Pi Network แล้วค่ะ',
+    };
   }
   return {
-    uid: 'pi-preview-pioneer-001',
-    username: DEFAULT_FALLBACK_USERNAME,
-    verified: true,
-    isFallback: true,
-    connectedAt: new Date().toISOString(),
+    code: 'SDK_ERROR',
+    message: sanitized
+      ? `Pi SDK แจ้งข้อผิดพลาด: ${sanitized}`
+      : 'ไม่สามารถยืนยันตัวตนกับ Pi Network ได้ในขณะนี้ กรุณาลองใหม่อีกครั้งค่ะ',
   };
 }
 
@@ -288,23 +403,24 @@ export async function recoverIncompletePiPayment(payment: PiPaymentDTO): Promise
 }
 
 /**
- * Authenticates the user via Pi.authenticate(['username', 'payments'], onIncompletePaymentFound),
- * verifies the returned accessToken against server-side POST /api/pi/verify (https://api.minepi.com/v2/me),
- * and recovers any incomplete payment automatically.
- * Falls back safely outside Pi Browser so standard browsers & preview environments never crash.
+ * Authenticates the user via `Pi.authenticate(['username', 'payments'], onIncompletePaymentFound)`.
+ * - Reads real `user.username` & `user.uid` directly from Pi SDK (no fake fallback session).
+ * - Only calls `/api/pi/verify` when a server API is explicitly enabled (`isPiServerApiEnabled()`).
+ * - On Static Assets without backend verification, sets `isFallback: false`, `serverVerified: false`,
+ *   and `verified: false` truthfully so KYC/Verified badges are never falsely elevated.
  */
 export async function loginWithPi(
   onIncompletePaymentFound?: (payment: PiPaymentDTO) => void,
   options?: { sandbox?: boolean }
 ): Promise<PiLoginResponse> {
-  const sandbox = options?.sandbox ?? true;
-  const sdkReady = initPiSDK(sandbox);
+  const sandbox = typeof options?.sandbox === 'boolean' ? options.sandbox : getDefaultPiSandboxMode();
   let capturedIncompletePayment: PiPaymentDTO | null = null;
 
   const handleIncompletePayment = (payment: PiPaymentDTO) => {
     capturedIncompletePayment = payment;
-    // Automatically reconcile incomplete payments on the server (Zero-Custody)
-    void recoverIncompletePiPayment(payment).catch(() => {});
+    if (isPiServerApiEnabled()) {
+      void recoverIncompletePiPayment(payment).catch(() => {});
+    }
     if (typeof onIncompletePaymentFound === 'function') {
       try {
         onIncompletePaymentFound(payment);
@@ -314,15 +430,27 @@ export async function loginWithPi(
     }
   };
 
-  // If Pi SDK is unavailable or we are outside Pi Browser (e.g., AI Studio Preview / Chrome / Safari),
-  // avoid hanging on Pi Browser's postMessage bridge and return a safe simulated Pioneer account.
-  if (!sdkReady || !window.Pi || typeof window.Pi.authenticate !== 'function' || !isPiBrowserEnvironment()) {
-    const fallbackUser = buildFallbackPiSession();
-    inMemoryPiAccessToken = null;
-    persistPiSession(fallbackUser);
+  if (!isPiBrowserEnvironment()) {
     return {
-      user: fallbackUser,
+      ok: false,
+      user: null,
       incompletePayment: null,
+      errorCode: 'NOT_PI_BROWSER',
+      errorMessage:
+        'กรุณาเปิดเว็บนี้ผ่านแอป Pi Browser เพื่อเข้าสู่ระบบด้วยบัญชี Pi Network จริง หรือเลือกเข้าสู่ระบบด้วย Google ด้านล่างค่ะ',
+    };
+  }
+
+  const sdkLoaded = await waitForPiSdk(3500);
+  const sdkReady = sdkLoaded && initPiSDK(sandbox);
+  if (!sdkReady || !window.Pi || typeof window.Pi.authenticate !== 'function') {
+    return {
+      ok: false,
+      user: null,
+      incompletePayment: null,
+      errorCode: 'SDK_UNAVAILABLE',
+      errorMessage:
+        'ไม่สามารถโหลด Pi SDK ได้ในขณะนี้ (sdk.minepi.com/pi-sdk.js) กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้งค่ะ',
     };
   }
 
@@ -346,7 +474,7 @@ export async function loginWithPi(
         : null;
 
     let serverVerified = false;
-    if (accessToken) {
+    if (accessToken && isPiServerApiEnabled()) {
       const verification = await verifyPiAccessTokenOnServer(accessToken);
       if (verification.ok && verification.user) {
         serverVerified = true;
@@ -363,26 +491,30 @@ export async function loginWithPi(
 
     inMemoryPiAccessToken = accessToken;
 
-    const verifiedSession: PiUserSession = {
+    const realSession: PiUserSession = {
       uid: cleanUid,
       username: cleanUsername,
-      verified: serverVerified || Boolean(accessToken),
+      verified: serverVerified,
+      serverVerified,
       isFallback: false,
       connectedAt: new Date().toISOString(),
     };
 
-    persistPiSession(verifiedSession);
+    persistPiSession(realSession);
     return {
-      user: verifiedSession,
+      ok: true,
+      user: realSession,
       incompletePayment: capturedIncompletePayment,
     };
-  } catch {
-    const fallbackUser = buildFallbackPiSession();
+  } catch (err: unknown) {
     inMemoryPiAccessToken = null;
-    persistPiSession(fallbackUser);
+    const classified = classifyPiAuthError(err);
     return {
-      user: fallbackUser,
+      ok: false,
+      user: null,
       incompletePayment: capturedIncompletePayment,
+      errorCode: classified.code,
+      errorMessage: classified.message,
     };
   }
 }
@@ -433,8 +565,15 @@ export interface PiVerifyResponse {
 }
 
 export async function verifyPiAccessTokenOnServer(accessToken: string): Promise<PiVerifyResponse> {
+  if (!isPiServerApiEnabled()) {
+    return {
+      ok: false,
+      code: 'SERVER_API_DISABLED',
+      error: 'ยังไม่มี Server API สำหรับตรวจสอบ Pi accessToken (Static Assets Mode)',
+    };
+  }
   try {
-    const resp = await fetch(PI_API_ENDPOINTS.verify, {
+    const resp = await fetch(resolvePiApiUrl(PI_API_ENDPOINTS.verify), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -465,8 +604,9 @@ export async function verifyPiAccessTokenOnServer(accessToken: string): Promise<
 }
 
 export async function checkPiBackendConfigured(): Promise<boolean> {
+  if (!isPiServerApiEnabled()) return false;
   try {
-    const resp = await fetch(PI_API_ENDPOINTS.status);
+    const resp = await fetch(resolvePiApiUrl(PI_API_ENDPOINTS.status));
     if (!resp.ok) return false;
     const data = (await resp.json()) as { configured?: boolean };
     return Boolean(data.configured);
