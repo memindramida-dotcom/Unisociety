@@ -81,6 +81,7 @@ import { getStoredPiSession } from '../../utils/piIntegration';
 import { openLoginModal } from '../EntryChoiceModal';
 import { auth } from '../../firebase';
 import {
+  addNotInterestedPostId,
   buildPostPermalink,
   createSupabasePost,
   fetchSupabaseFriendships,
@@ -88,11 +89,16 @@ import {
   fetchSupabasePostById,
   fetchSupabasePosts,
   fetchSupabaseProfilesByIds,
+  fetchSupabasePublicDiscoveryPosts,
   getAcceptedFriendIdsFromRows,
+  getBlockedUserIdsFromRows,
   isRealAccountUid,
   isSupabaseConfigured,
+  loadBlockedUserIds,
+  loadNotInterestedPostIds,
   refreshSupabaseFeedOnDemand,
   sanitizeMediaUrls,
+  saveBlockedUserIds,
   subscribeSupabaseLiveRooms,
   type SupabaseLiveRoomRecord,
   type SupabasePostRecord,
@@ -444,6 +450,10 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTag, setActiveTag] = useState<string | null>(null);
+  const [blockedUserIds, setBlockedUserIds] = useState<string[]>(() => loadBlockedUserIds());
+  const [notInterestedPostIds, setNotInterestedPostIds] = useState<string[]>(() =>
+    loadNotInterestedPostIds()
+  );
 
   // 100% user-controlled persistent AI features toggle (Zero-PII localStorage)
   const [aiEnabled, setAiEnabled] = useAiFeaturesEnabled();
@@ -1437,8 +1447,10 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
     return null;
   };
 
-  // Local-First: hydrate from Supabase cache on mount (NO network hit for Guest),
-  // and fetch network once ONLY when signed in (rate-limited by 60s cooldown).
+  // Local-First Cold-Start Public-by-Default Discovery:
+  // - Cache-first (5-min TTL) + 60s network rate-limit guard protects Free Tier.
+  // - Guest users receive public posts ONLY (never queries `profiles` or `friendships`).
+  // - Signed-in users also load accepted friends (for friends/followers posts) & blocked IDs.
   useEffect(() => {
     if (!isSupabaseConfigured()) return;
     const piSess = getStoredPiSession();
@@ -1446,22 +1458,46 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
     const viewerUid = resolveActiveViewerUid();
     let cancelled = false;
     void (async () => {
-      const friendIds = viewerUid
-        ? getAcceptedFriendIdsFromRows(
-            (await fetchSupabaseFriendships(viewerUid, { allowNetwork: signedInNow })).data,
-            viewerUid
-          )
-        : [];
+      const localBlocked = loadBlockedUserIds();
+      const localNotInterested = loadNotInterestedPostIds();
+
+      if (!signedInNow || !viewerUid) {
+        const publicRes = await fetchSupabasePublicDiscoveryPosts(25, {
+          blockedIds: localBlocked,
+          notInterestedIds: localNotInterested,
+        });
+        if (cancelled || !isMountedFeedRef.current) return;
+        if (publicRes.data.length > 0) {
+          mergeSupabasePostsIntoState(publicRes.data);
+        }
+        if (!publicRes.ok && publicRes.error) {
+          console.warn('[SupabaseFeed] public discovery fetch error:', publicRes.error);
+        }
+        return;
+      }
+
+      const friendshipRes = await fetchSupabaseFriendships(viewerUid, { allowNetwork: true });
+      const friendIds = getAcceptedFriendIdsFromRows(friendshipRes.data, viewerUid);
+      const cloudBlockedIds = getBlockedUserIdsFromRows(friendshipRes.data, viewerUid);
+      const mergedBlocked = Array.from(new Set([...localBlocked, ...cloudBlockedIds]));
+      if (cloudBlockedIds.length > 0) {
+        saveBlockedUserIds(mergedBlocked);
+        if (!cancelled && isMountedFeedRef.current) {
+          setBlockedUserIds(mergedBlocked);
+        }
+      }
+
       const res = await fetchSupabasePosts(25, {
-        allowNetwork: signedInNow,
+        allowNetwork: true,
         viewerUserId: viewerUid,
         friendIds,
+        blockedIds: mergedBlocked,
       });
       if (cancelled || !isMountedFeedRef.current) return;
       if (res.data.length > 0) {
         mergeSupabasePostsIntoState(res.data);
       }
-      if (!res.ok && res.error && signedInNow) {
+      if (!res.ok && res.error) {
         console.warn('[SupabaseFeed] initial fetch error:', res.error);
       }
     })();
@@ -1485,14 +1521,26 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
         setSupabaseLiveRooms(liveRooms);
       }
       const friendIds = getAcceptedFriendIdsFromRows(friendRes.data, viewerUid);
-      const res = await refreshSupabaseFeedOnDemand(25, viewerUid, friendIds);
+      const cloudBlocked = getBlockedUserIdsFromRows(friendRes.data, viewerUid);
+      const mergedBlocked = Array.from(new Set([...loadBlockedUserIds(), ...cloudBlocked]));
+      if (cloudBlocked.length > 0) {
+        saveBlockedUserIds(mergedBlocked);
+        if (isMountedFeedRef.current) setBlockedUserIds(mergedBlocked);
+      }
+      const res = viewerUid
+        ? await refreshSupabaseFeedOnDemand(25, viewerUid, friendIds)
+        : await fetchSupabasePublicDiscoveryPosts(25, {
+            forceRefresh: true,
+            blockedIds: mergedBlocked,
+            notInterestedIds: loadNotInterestedPostIds(),
+          });
       if (!isMountedFeedRef.current) return;
       if (!res.ok && res.error) {
         showNotice(`ไม่สามารถดึงโพสต์จากคลาวด์ได้ (${res.error.code}: ${res.error.message})`, 4500);
         return;
       }
       const added = mergeSupabasePostsIntoState(res.data);
-      if (res.rateLimited) {
+      if ('rateLimited' in res && res.rateLimited) {
         showNotice('เพิ่งซิงก์โพสต์ล่าสุดไปแล้ว กรุณารอสักครู่ก่อนรีเฟรชอีกครั้งค่ะ');
       } else if (added > 0) {
         showNotice(`ดึงโพสต์ใหม่จากคลาวด์สำเร็จ ${added} รายการ ✨`);
@@ -1941,9 +1989,11 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
 
   const handleHidePost = (targetPost: FeedPost) => {
     stopFeedPostAudioIfActive(targetPost.id, targetPost.musicTrack?.id);
+    const nextHidden = addNotInterestedPostId(targetPost.id);
+    setNotInterestedPostIds(nextHidden);
     hidePost(targetPost);
     cleanupPostUiState(targetPost.id, targetPost.musicTrack?.id);
-    showNotice('ซ่อนโพสต์นี้จากหน้าฟีดของคุณแล้ว');
+    showNotice('ซ่อนโพสต์นี้และบันทึกว่าไม่สนใจแล้วค่ะ');
   };
 
   const handleUndoRemovePost = () => {
@@ -2144,8 +2194,13 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
     setLiveChatInput('');
   };
 
+  const blockedUserIdSet = useMemo(() => new Set(blockedUserIds), [blockedUserIds]);
+  const notInterestedPostIdSet = useMemo(() => new Set(notInterestedPostIds), [notInterestedPostIds]);
+
   const filteredPosts = posts.filter((post) => {
     if (post.publishedToFeed === false) return false;
+    if (notInterestedPostIdSet.has(post.id)) return false;
+    if (post.authorId && blockedUserIdSet.has(post.authorId)) return false;
     const q = searchQuery.trim().toLowerCase();
     const matchesSearch =
       !q ||

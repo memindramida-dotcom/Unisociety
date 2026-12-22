@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Archive,
   ArchiveRestore,
   ArrowLeft,
   BadgeCheck,
+  Ban,
   BookmarkCheck,
   Briefcase,
   Camera,
@@ -39,6 +41,7 @@ import {
   Sparkles,
   Trash2,
   UserCheck,
+  UserMinus,
   UserPlus,
   Users,
   X,
@@ -111,10 +114,13 @@ import {
   fetchSupabasePosts,
   fetchSupabaseProfilesByIds,
   getAcceptedFriendIdsFromRows,
+  getBlockedUserIdsFromRows,
   isRealAccountUid,
   isSupabaseConfigured,
+  loadBlockedUserIds,
   requestSupabaseFriendship,
   sanitizeMediaUrls,
+  saveBlockedUserIds,
   searchSupabaseProfiles,
   updateSupabaseFriendshipStatus,
   upsertSupabaseProfile,
@@ -326,7 +332,19 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
   const [sbFriendships, setSbFriendships] = useState<SupabaseFriendshipRecord[]>([]);
   const [sbProfilesById, setSbProfilesById] = useState<Record<string, SupabaseProfileRecord>>({});
   const [sbFriendBusyId, setSbFriendBusyId] = useState<string | null>(null);
+  const [sbFriendsLoading, setSbFriendsLoading] = useState(false);
+  const [sbFriendsError, setSbFriendsError] = useState<string | null>(null);
   const [sbPostsSyncing, setSbPostsSyncing] = useState(false);
+  const [localBlockedIds, setLocalBlockedIds] = useState<string[]>(() => loadBlockedUserIds());
+  const [profileHeaderMenuOpen, setProfileHeaderMenuOpen] = useState(false);
+  const [cloudFriendMenuId, setCloudFriendMenuId] = useState<string | null>(null);
+  const [friendActionSubmitting, setFriendActionSubmitting] = useState(false);
+  const [friendActionConfirm, setFriendActionConfirm] = useState<{
+    kind: 'unfriend' | 'block';
+    displayName: string;
+    targetUid?: string;
+    existingRow?: SupabaseFriendshipRecord;
+  } | null>(null);
 
   useEffect(() => {
     initPiSDK(true);
@@ -336,38 +354,53 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     return unsubscribe;
   }, []);
 
+  const loadCloudFriendships = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!isSignedInAccount || !isSupabaseConfigured()) return;
+      if (!isRealAccountUid(resolvedAccountUid)) return;
+      setSbFriendsLoading(true);
+      setSbFriendsError(null);
+      try {
+        const res = await fetchSupabaseFriendships(resolvedAccountUid, { allowNetwork: true });
+        if (!res.ok && res.error) {
+          const msg = `ไม่สามารถโหลดรายชื่อเพื่อนได้ (${res.error.code}: ${res.error.message})`;
+          setSbFriendsError(msg);
+          if (!options?.silent) showNotice(msg, 4200);
+          return;
+        }
+        const rows = res.data;
+        setSbFriendships(rows);
+        const cloudBlocked = getBlockedUserIdsFromRows(rows, resolvedAccountUid);
+        if (cloudBlocked.length > 0) {
+          const merged = Array.from(new Set([...loadBlockedUserIds(), ...cloudBlocked]));
+          saveBlockedUserIds(merged);
+          setLocalBlockedIds(merged);
+        }
+        const otherIds = rows
+          .map((r) => (r.requester_id === resolvedAccountUid ? r.addressee_id : r.requester_id))
+          .filter((id) => isRealAccountUid(id));
+        if (otherIds.length > 0) {
+          const profRes = await fetchSupabaseProfilesByIds(otherIds);
+          if (profRes.ok) {
+            setSbProfilesById((prev) => {
+              const next = { ...prev };
+              for (const p of profRes.data) next[p.id] = p;
+              return next;
+            });
+          }
+        }
+      } finally {
+        setSbFriendsLoading(false);
+      }
+    },
+    [isSignedInAccount, resolvedAccountUid]
+  );
+
   useEffect(() => {
     if (!isSignedInAccount || !isSupabaseConfigured()) return;
     if (!isRealAccountUid(resolvedAccountUid)) return;
-    let cancelled = false;
-    void fetchSupabaseFriendships(resolvedAccountUid, { allowNetwork: true }).then((res) => {
-      if (cancelled) return;
-      if (!res.ok && res.error) {
-        if (activeTab === 'friends') {
-          showNotice(`ไม่สามารถโหลดคำขอเป็นเพื่อนได้ (${res.error.code}: ${res.error.message})`, 4200);
-        }
-        return;
-      }
-      const rows = res.data;
-      setSbFriendships(rows);
-      const otherIds = rows
-        .map((r) => (r.requester_id === resolvedAccountUid ? r.addressee_id : r.requester_id))
-        .filter((id) => isRealAccountUid(id));
-      if (otherIds.length > 0) {
-        void fetchSupabaseProfilesByIds(otherIds).then((profRes) => {
-          if (cancelled || !profRes.ok) return;
-          setSbProfilesById((prev) => {
-            const next = { ...prev };
-            for (const p of profRes.data) next[p.id] = p;
-            return next;
-          });
-        });
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeTab, isSignedInAccount, resolvedAccountUid]);
+    void loadCloudFriendships({ silent: activeTab !== 'friends' });
+  }, [activeTab, isSignedInAccount, resolvedAccountUid, loadCloudFriendships]);
 
   const handleConnectPiLogin = async () => {
     if (piLoggingIn) return;
@@ -515,9 +548,38 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
   const activeProfileRole = isViewingOwnProfile
     ? effectiveUser.roleTitle
     : viewedCommunityPerson?.roleTitle ?? 'PopSocial Creator';
-  const activeProfileFollowersLabel = isViewingOwnProfile
-    ? effectiveUser.followerSummary
-    : viewedCommunityPerson?.followersLabel ?? '5.2K ผู้ติดตาม';
+  // Honest follower label: never display hardcoded mock counts (keep UserIdentity.followerSummary type intact)
+  const activeProfileFollowersLabel = 'ผู้ติดตาม 0 คน';
+  const viewedTargetUid = useMemo(() => {
+    if (isViewingOwnProfile) return null;
+    return profileTarget?.authorId && isRealAccountUid(profileTarget.authorId)
+      ? profileTarget.authorId
+      : null;
+  }, [isViewingOwnProfile, profileTarget?.authorId]);
+
+  const viewedCloudFriendship = useMemo(() => {
+    if (isViewingOwnProfile || !viewedTargetUid || !isRealAccountUid(resolvedAccountUid)) {
+      return undefined;
+    }
+    return sbFriendships.find(
+      (r) =>
+        (r.requester_id === resolvedAccountUid && r.addressee_id === viewedTargetUid) ||
+        (r.requester_id === viewedTargetUid && r.addressee_id === resolvedAccountUid)
+    );
+  }, [isViewingOwnProfile, viewedTargetUid, resolvedAccountUid, sbFriendships]);
+
+  const isBlockedWithViewed = Boolean(
+    !isViewingOwnProfile &&
+      (viewedCloudFriendship?.status === 'blocked' ||
+        (viewedTargetUid && localBlockedIds.includes(viewedTargetUid)))
+  );
+
+  const effectiveViewerRole: ProfileViewerRole = useMemo(() => {
+    if (isViewingOwnProfile) return viewerRole;
+    if (viewedCloudFriendship?.status === 'accepted') return 'friend';
+    return 'public';
+  }, [isViewingOwnProfile, viewerRole, viewedCloudFriendship?.status]);
+
   const activeProfileAvatarVariant: FeedAvatarVariant = isViewingOwnProfile
     ? 'ramida'
     : viewedCommunityPerson?.avatarVariant ?? profileTarget?.authorAvatar ?? 'nene';
@@ -532,22 +594,34 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     ? ownerIntro
     : viewedCommunityPerson?.intro ?? ownerIntro;
 
-  // Profile timeline posts (synced 100% live with Feed!)
+  // Profile timeline posts (authorId-first matching + strict privacy enforcement from real friendship state)
   const profilePosts = useMemo(() => {
-    const effectiveViewer: ProfileViewerRole = isViewingOwnProfile ? viewerRole : 'public';
+    if (!isViewingOwnProfile && isBlockedWithViewed) return [];
     return posts
       .filter((p) => {
         if (isViewingOwnProfile) {
-          return isOwnPost(p) && canViewerSeePrivacy(p.privacy, effectiveViewer);
+          return isOwnPost(p) && canViewerSeePrivacy(p.privacy ?? 'public', effectiveViewerRole);
         }
-        return !isOwnPost(p) && p.authorName === activeProfileName;
+        const matchesAuthor = viewedTargetUid
+          ? Boolean(p.authorId) && p.authorId === viewedTargetUid
+          : !isOwnPost(p) && p.authorName === activeProfileName;
+        if (!matchesAuthor) return false;
+        return canViewerSeePrivacy(p.privacy ?? 'public', effectiveViewerRole);
       })
       .sort((a, b) => {
         const pinDiff = Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned));
         if (pinDiff !== 0) return pinDiff;
         return (b.createdAt ?? 0) - (a.createdAt ?? 0);
       });
-  }, [posts, isViewingOwnProfile, isOwnPost, viewerRole, activeProfileName]);
+  }, [
+    posts,
+    isViewingOwnProfile,
+    isBlockedWithViewed,
+    isOwnPost,
+    effectiveViewerRole,
+    viewedTargetUid,
+    activeProfileName,
+  ]);
 
   // Filtered posts according to Facebook Timeline filter chips & Profile Header Search
   const filteredTimelinePosts = useMemo(() => {
@@ -594,9 +668,15 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     return Boolean(creatorPost?.isFollowing);
   }, [isViewingOwnProfile, followedCreators, posts, isOwnPost, activeProfileName]);
 
-  const viewedFriendStatus: FriendRelationStatus = isViewingOwnProfile
-    ? 'friend'
-    : friendStatuses[activeProfileName] ?? viewedCommunityPerson?.defaultRelation ?? 'none';
+  const viewedFriendStatus: FriendRelationStatus = useMemo(() => {
+    if (isViewingOwnProfile) return 'friend';
+    if (viewedCloudFriendship) {
+      if (viewedCloudFriendship.status === 'accepted') return 'friend';
+      if (viewedCloudFriendship.status === 'pending') return 'requested';
+      return 'none';
+    }
+    return friendStatuses[activeProfileName] ?? 'none';
+  }, [isViewingOwnProfile, viewedCloudFriendship, friendStatuses, activeProfileName]);
 
   const handleToggleFollowViewedCreator = () => {
     if (isViewingOwnProfile) return;
@@ -849,6 +929,97 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     }
   };
 
+  const handleRequestFriendAction = (
+    kind: 'unfriend' | 'block',
+    displayName: string,
+    targetUid?: string,
+    explicitRow?: SupabaseFriendshipRecord
+  ) => {
+    if (!isSignedInAccount) {
+      openLoginModal(
+        kind === 'block'
+          ? `กรุณาเข้าสู่ระบบเพื่อจัดการการบล็อก ${displayName}`
+          : `กรุณาเข้าสู่ระบบเพื่อจัดการรายชื่อเพื่อน`
+      );
+      return;
+    }
+    const cleanUid = targetUid && isRealAccountUid(targetUid) ? targetUid : undefined;
+    const existingRow =
+      explicitRow ??
+      (cleanUid
+        ? sbFriendships.find(
+            (r) =>
+              (r.requester_id === resolvedAccountUid && r.addressee_id === cleanUid) ||
+              (r.requester_id === cleanUid && r.addressee_id === resolvedAccountUid)
+          )
+        : undefined);
+    setFriendActionConfirm({ kind, displayName, targetUid: cleanUid, existingRow });
+  };
+
+  const handleConfirmFriendAction = async () => {
+    if (!friendActionConfirm || friendActionSubmitting) return;
+    const { kind, displayName, targetUid, existingRow } = friendActionConfirm;
+    const nextStatus = kind === 'unfriend' ? 'declined' : 'blocked';
+    const prevFriendships = sbFriendships;
+    const prevStatuses = friendStatuses;
+    setFriendActionSubmitting(true);
+    try {
+      if (existingRow && isRealAccountUid(resolvedAccountUid) && isSupabaseConfigured()) {
+        const res = await updateSupabaseFriendshipStatus(
+          existingRow.requester_id,
+          existingRow.addressee_id,
+          nextStatus
+        );
+        if (!res.ok) {
+          setSbFriendships(prevFriendships);
+          setFriendStatuses(prevStatuses);
+          showNotice(
+            res.error
+              ? `${kind === 'block' ? 'บล็อก' : 'เลิกเป็นเพื่อน'}ไม่สำเร็จ (${res.error.code}: ${res.error.message})`
+              : `ไม่สามารถ${kind === 'block' ? 'บล็อก' : 'เลิกเป็นเพื่อน'}ได้ชั่วคราว กรุณาลองใหม่ค่ะ`,
+            4200
+          );
+          return;
+        }
+        setSbFriendships((rows) =>
+          rows.map((r) =>
+            r.requester_id === existingRow.requester_id &&
+            r.addressee_id === existingRow.addressee_id
+              ? { ...r, status: nextStatus, updated_at: new Date().toISOString() }
+              : r
+          )
+        );
+      }
+
+      if (kind === 'block' && targetUid) {
+        const merged = Array.from(new Set([...loadBlockedUserIds(), targetUid]));
+        saveBlockedUserIds(merged);
+        setLocalBlockedIds(merged);
+      }
+
+      const updatedLocal: Record<string, FriendRelationStatus> = {
+        ...prevStatuses,
+        [displayName]: 'none',
+      };
+      setFriendStatuses(updatedLocal);
+      saveFriendStatuses(currentUserId, updatedLocal);
+
+      setFriendActionConfirm(null);
+      if (kind === 'block') {
+        showNotice(
+          existingRow
+            ? `บล็อก ${displayName} แล้ว และซ่อนโพสต์ของผู้ใช้นี้ออกจากฟีดเรียบร้อย`
+            : `ซ่อน ${displayName} บนอุปกรณ์นี้แล้ว (ยังไม่พบความสัมพันธ์ในระบบคลาวด์)`,
+          3600
+        );
+      } else {
+        showNotice(`เลิกเป็นเพื่อนกับ ${displayName} แล้ว`);
+      }
+    } finally {
+      setFriendActionSubmitting(false);
+    }
+  };
+
   const handleSyncProfilePostsFromSupabase = async () => {
     if (!isSignedInAccount || !isSupabaseConfigured() || sbPostsSyncing) return;
     setSbPostsSyncing(true);
@@ -968,27 +1139,45 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     [isViewingOwnProfile, activeProfileName]
   );
 
-  const friendsCount = useMemo(() => {
-    const directoryCount = COMMUNITY_PROFILE_DIRECTORY.filter(
-      (p) => (friendStatuses[p.name] ?? p.defaultRelation) === 'friend'
-    ).length;
-    if (!isSignedInAccount || sbFriendships.length === 0) return directoryCount;
-    const directoryIds = new Set(COMMUNITY_PROFILE_DIRECTORY.map((p) => p.id));
-    const uniqueCloudFriends = new Set<string>();
+  // Real accepted cloud friends hydrated with fetched Supabase profile records
+  const acceptedCloudFriends = useMemo(() => {
+    if (!isSignedInAccount || !isRealAccountUid(resolvedAccountUid)) return [];
+    const seen = new Set<string>();
+    const list: Array<{
+      peerId: string;
+      row: SupabaseFriendshipRecord;
+      profile?: SupabaseProfileRecord;
+      displayName: string;
+      username?: string | null;
+      avatarUrl?: string | null;
+    }> = [];
     for (const row of sbFriendships) {
       if (row.status !== 'accepted') continue;
       const peerId = row.requester_id === resolvedAccountUid ? row.addressee_id : row.requester_id;
-      if (peerId && peerId !== resolvedAccountUid && !directoryIds.has(peerId)) {
-        uniqueCloudFriends.add(peerId);
-      }
+      if (!peerId || peerId === resolvedAccountUid || seen.has(peerId)) continue;
+      seen.add(peerId);
+      const profile = sbProfilesById[peerId];
+      list.push({
+        peerId,
+        row,
+        profile,
+        displayName:
+          profile?.display_name ||
+          (profile?.username ? `@${profile.username}` : `สมาชิก ${peerId.slice(0, 6)}`),
+        username: profile?.username ?? null,
+        avatarUrl: profile?.avatar_url ?? null,
+      });
     }
-    return directoryCount + uniqueCloudFriends.size;
-  }, [friendStatuses, isSignedInAccount, sbFriendships, resolvedAccountUid]);
+    return list;
+  }, [isSignedInAccount, resolvedAccountUid, sbFriendships, sbProfilesById]);
+
+  // Honest real friends count: strictly accepted Supabase friendships (never add mock directoryCount)
+  const friendsCount = isSignedInAccount ? acceptedCloudFriends.length : 0;
 
   // Auto-collected photos from ALL active posts of this profile
   const uploadedPostPhotos = useMemo<ProfilePhotoItem[]>(() => {
     const collected: ProfilePhotoItem[] = [];
-    const effectiveViewer: ProfileViewerRole = isViewingOwnProfile ? viewerRole : 'public';
+    const effectiveViewer: ProfileViewerRole = effectiveViewerRole;
 
     for (const post of profilePosts) {
       const postPrivacy: PostPrivacySetting = post.privacy ?? 'public';
@@ -1999,7 +2188,7 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
   const profileTabs: Array<{ id: ProfileTab; label: string; count?: number }> = [
     { id: 'posts', label: 'โพสต์', count: profilePosts.length },
     { id: 'about', label: 'เกี่ยวกับ' },
-    { id: 'friends', label: 'เพื่อน', count: visibleFriendsList.length },
+    { id: 'friends', label: 'เพื่อน', count: isViewingOwnProfile ? friendsCount : undefined },
     { id: 'photos', label: 'รูปภาพ', count: allVisiblePhotos.length + creatorScenePosts.length },
     { id: 'videos', label: 'วิดีโอ', count: profileVideoPosts.length },
     ...(canEditOwnerProfile
@@ -2265,36 +2454,42 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
                     </div>
                   )}
 
-                  {/* Clickable Friend Count + Stacked Overlapping Mini Avatars (Signature Facebook Detail) */}
+                  {/* Clickable Real Friend Count + Overlapping Avatars (only when real friends exist) */}
                   <div className="flex flex-col sm:flex-row items-start sm:items-center justify-start gap-2">
                     <button
                       type="button"
                       onClick={() => setActiveTab('friends')}
                       className="text-xs sm:text-sm font-bold text-[#4C6B5D] hover:underline tabular-nums cursor-pointer"
                     >
-                      เพื่อน {isViewingOwnProfile ? friendsCount : visibleFriendsList.length} คน ·{' '}
+                      {isViewingOwnProfile ? `เพื่อน ${friendsCount} คน · ` : ''}
                       {activeProfileFollowersLabel}
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('friends')}
-                      aria-label="ดูรายชื่อเพื่อนทั้งหมด"
-                      className="flex items-center -space-x-2 cursor-pointer"
-                    >
-                      {visibleFriendsList.slice(0, 6).map((friend) => (
-                        <span
-                          key={friend.id}
-                          className="rounded-full ring-2 ring-white inline-block overflow-hidden"
-                        >
-                          <FeedPersonAvatar
-                            variant={friend.avatarVariant}
-                            name={friend.name}
-                            sizeClass="w-7 h-7"
-                          />
-                        </span>
-                      ))}
-                    </button>
+                    {isViewingOwnProfile && acceptedCloudFriends.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('friends')}
+                        aria-label="ดูรายชื่อเพื่อนทั้งหมด"
+                        className="flex items-center -space-x-2 cursor-pointer"
+                      >
+                        {acceptedCloudFriends.slice(0, 6).map((friend) => (
+                          <span
+                            key={friend.peerId}
+                            className="w-7 h-7 rounded-full ring-2 ring-white inline-flex items-center justify-center overflow-hidden bg-[#FDF2F4] text-[10px] font-extrabold text-[#1B4332]"
+                          >
+                            {friend.avatarUrl ? (
+                              <img
+                                src={friend.avatarUrl}
+                                alt={friend.displayName}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              friend.displayName.slice(0, 1).toUpperCase()
+                            )}
+                          </span>
+                        ))}
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -2360,7 +2555,9 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => handleToggleFriendStatus(activeProfileName)}
+                      onClick={() =>
+                        handleToggleFriendStatus(activeProfileName, viewedTargetUid ?? undefined)
+                      }
                       className={`min-h-[40px] px-4 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                         viewedFriendStatus === 'friend'
                           ? 'bg-[#1B4332] hover:bg-[#133325] text-[#F5DC8E] border border-[#D4AF37]/80'
@@ -2390,6 +2587,61 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
                       <MessageCircle className="w-4 h-4 text-[#C49B33]" />
                       <span>ส่งข้อความ</span>
                     </button>
+
+                    <div className="relative">
+                      <button
+                        type="button"
+                        aria-label={`ตัวเลือกเพิ่มเติมสำหรับ ${activeProfileName}`}
+                        aria-expanded={profileHeaderMenuOpen}
+                        onClick={() => setProfileHeaderMenuOpen((prev) => !prev)}
+                        className="min-w-[40px] min-h-[40px] rounded-xl bg-[#FDF2F4] hover:bg-[#F8E2E7] text-[#1B4332] border border-[#EED0D6] inline-flex items-center justify-center cursor-pointer"
+                      >
+                        <MoreHorizontal className="w-4 h-4" />
+                      </button>
+                      {profileHeaderMenuOpen && (
+                        <div
+                          role="menu"
+                          className="absolute right-0 top-full mt-1.5 w-44 rounded-2xl bg-white border border-[#EED0D6] shadow-[0_14px_30px_-10px_rgba(27,67,50,0.22)] p-1.5 z-30 space-y-0.5"
+                        >
+                          {viewedFriendStatus === 'friend' && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setProfileHeaderMenuOpen(false);
+                                handleRequestFriendAction(
+                                  'unfriend',
+                                  activeProfileName,
+                                  viewedTargetUid ?? undefined,
+                                  viewedCloudFriendship
+                                );
+                              }}
+                              className="w-full px-3 py-2 rounded-xl text-left text-xs font-bold text-[#1B4332] hover:bg-[#FDF2F4] flex items-center gap-2 cursor-pointer"
+                            >
+                              <UserMinus className="w-4 h-4 text-[#C49B33]" />
+                              <span>เลิกเป็นเพื่อน</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setProfileHeaderMenuOpen(false);
+                              handleRequestFriendAction(
+                                'block',
+                                activeProfileName,
+                                viewedTargetUid ?? undefined,
+                                viewedCloudFriendship
+                              );
+                            }}
+                            className="w-full px-3 py-2 rounded-xl text-left text-xs font-bold text-[#B42318] hover:bg-red-50 flex items-center gap-2 cursor-pointer"
+                          >
+                            <Ban className="w-4 h-4" />
+                            <span>บล็อก</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </>
                 )}
               </div>
@@ -2764,7 +3016,11 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
                   <div>
                     <h3 className="text-[17px] font-extrabold text-[#1B4332]">เพื่อน</h3>
                     <p className="text-xs font-medium text-[#5C7468] tabular-nums">
-                      เพื่อน {visibleFriendsList.length} คน
+                      {isViewingOwnProfile
+                        ? acceptedCloudFriends.length > 0
+                          ? `เพื่อน ${friendsCount} คน`
+                          : 'เพื่อน 0 คน · แนะนำสมาชิกในชุมชน'
+                        : 'แนะนำสมาชิกในชุมชน'}
                     </p>
                   </div>
                   <button
@@ -2819,27 +3075,28 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
                   onOpenStudio={() => onNavigateRoute('studio')}
                 />
               )}
-              {isSignedInAccount && isSupabaseConfigured() && isViewingOwnProfile && (
-                <div className="flex justify-end px-1">
-                  <button
-                    type="button"
-                    onClick={() => void handleSyncProfilePostsFromSupabase()}
-                    disabled={sbPostsSyncing}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 hover:bg-[#FDF2F4] border border-[#D4AF37]/55 text-[11.5px] font-bold text-[#1B4332] shadow-xs cursor-pointer disabled:opacity-60"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 text-[#B58922] ${sbPostsSyncing ? 'animate-spin' : ''}`} />
-                    <span>{sbPostsSyncing ? 'กำลังซิงก์โพสต์...' : 'ซิงก์โพสต์ข้ามเครื่อง'}</span>
-                  </button>
-                </div>
-              )}
-
-              {/* Facebook Posts Header Bar (Filter Chips + List View / Grid View Toggle) */}
+              {/* Facebook Posts Header Bar (Filter Chips + Sync + List View / Grid View Toggle) */}
               <section
                 aria-label="ตัวกรองและมุมมองโพสต์"
                 className="bg-white/95 rounded-[22px] p-3.5 sm:p-4 border border-[#EED8DC] shadow-[0_12px_30px_-16px_rgba(27,67,50,0.16)] space-y-3"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-[17px] font-extrabold text-[#1B4332]">โพสต์</h3>
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <h3 className="text-[17px] font-extrabold text-[#1B4332]">โพสต์</h3>
+                    {isSignedInAccount && isSupabaseConfigured() && isViewingOwnProfile && (
+                      <button
+                        type="button"
+                        onClick={() => void handleSyncProfilePostsFromSupabase()}
+                        disabled={sbPostsSyncing}
+                        className="inline-flex items-center gap-1.5 min-h-[30px] px-2.5 rounded-full bg-[#FDF2F4] hover:bg-[#F8E2E7] border border-[#D4AF37]/55 text-[11px] font-bold text-[#1B4332] cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      >
+                        <RefreshCw
+                          className={`w-3 h-3 text-[#B58922] ${sbPostsSyncing ? 'animate-spin' : ''}`}
+                        />
+                        <span>{sbPostsSyncing ? 'กำลังซิงก์...' : 'ซิงก์โพสต์ข้ามเครื่อง'}</span>
+                      </button>
+                    )}
+                  </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {(
                       [
@@ -3446,6 +3703,154 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
                       })}
                   </div>
                 )}
+                {sbFriendsError && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-[#B42318]">
+                    <span className="inline-flex items-center gap-1.5 font-semibold">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{sbFriendsError}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void loadCloudFriendships()}
+                      className="px-3 py-1 rounded-full bg-white border border-red-300 text-[11px] font-bold hover:bg-red-100 cursor-pointer shrink-0"
+                    >
+                      ลองโหลดใหม่
+                    </button>
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-[#F0DCE1] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-extrabold text-[#1B4332] tabular-nums">
+                      เพื่อนที่เชื่อมต่อแล้ว ({acceptedCloudFriends.length})
+                    </p>
+                    <button
+                      type="button"
+                      disabled={sbFriendsLoading}
+                      onClick={() => void loadCloudFriendships()}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-[#9C761C] hover:underline disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${sbFriendsLoading ? 'animate-spin' : ''}`} />
+                      <span>รีเฟรช</span>
+                    </button>
+                  </div>
+
+                  {sbFriendsLoading && acceptedCloudFriends.length === 0 ? (
+                    <p className="text-xs text-[#6B8075] py-2">กำลังโหลดรายชื่อเพื่อนจากระบบคลาวด์...</p>
+                  ) : acceptedCloudFriends.length === 0 ? (
+                    <p className="text-xs text-[#6B8075] py-2">
+                      ยังไม่มีเพื่อนที่ยืนยันแล้วในบัญชีนี้ (สามารถค้นหาและส่งคำขอเป็นเพื่อนด้านบนได้ค่ะ)
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {acceptedCloudFriends.map((friend) => (
+                        <div
+                          key={friend.peerId}
+                          className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-[#FFFDFD] border border-[#EED8DC] relative"
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleOpenFriendTarget({
+                                isOwner: false,
+                                authorId: friend.peerId,
+                                authorName: friend.displayName,
+                                authorAvatar: 'nene',
+                                authorAvatarUrl: friend.avatarUrl ?? undefined,
+                              })
+                            }
+                            className="flex items-center gap-2.5 min-w-0 text-left flex-1 cursor-pointer group"
+                          >
+                            <div className="w-11 h-11 rounded-2xl overflow-hidden bg-[#FDF2F4] border border-[#D4AF37]/60 shrink-0 flex items-center justify-center text-sm font-extrabold text-[#1B4332]">
+                              {friend.avatarUrl ? (
+                                <img
+                                  src={friend.avatarUrl}
+                                  alt={friend.displayName}
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                friend.displayName.slice(0, 1).toUpperCase()
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs sm:text-sm font-extrabold text-[#1B4332] group-hover:underline truncate">
+                                {friend.displayName}
+                              </p>
+                              {friend.username && (
+                                <p className="text-[11px] text-[#6B8075] truncate">@{friend.username}</p>
+                              )}
+                            </div>
+                          </button>
+
+                          <div className="flex items-center gap-1.5 shrink-0 relative">
+                            <button
+                              type="button"
+                              onClick={() => onNavigateRoute('chat')}
+                              aria-label={`ส่งข้อความถึง ${friend.displayName}`}
+                              className="min-w-[34px] min-h-[34px] rounded-xl bg-[#FDF2F4] hover:bg-[#F8E2E7] border border-[#EED0D6] flex items-center justify-center cursor-pointer"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5 text-[#C49B33]" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`จัดการเพื่อน ${friend.displayName}`}
+                              aria-expanded={cloudFriendMenuId === friend.peerId}
+                              onClick={() =>
+                                setCloudFriendMenuId((prev) =>
+                                  prev === friend.peerId ? null : friend.peerId
+                                )
+                              }
+                              className="min-w-[34px] min-h-[34px] rounded-xl bg-[#FDF2F4] hover:bg-[#F8E2E7] border border-[#EED0D6] flex items-center justify-center cursor-pointer"
+                            >
+                              <MoreHorizontal className="w-4 h-4 text-[#5C7468]" />
+                            </button>
+                            {cloudFriendMenuId === friend.peerId && (
+                              <div
+                                role="menu"
+                                className="absolute right-0 top-full mt-1.5 w-40 rounded-2xl bg-white border border-[#EED0D6] shadow-[0_14px_30px_-10px_rgba(27,67,50,0.22)] p-1.5 z-30 space-y-0.5"
+                              >
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setCloudFriendMenuId(null);
+                                    handleRequestFriendAction(
+                                      'unfriend',
+                                      friend.displayName,
+                                      friend.peerId,
+                                      friend.row
+                                    );
+                                  }}
+                                  className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-bold text-[#1B4332] hover:bg-[#FDF2F4] flex items-center gap-2 cursor-pointer"
+                                >
+                                  <UserMinus className="w-3.5 h-3.5 text-[#C49B33]" />
+                                  <span>เลิกเป็นเพื่อน</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setCloudFriendMenuId(null);
+                                    handleRequestFriendAction(
+                                      'block',
+                                      friend.displayName,
+                                      friend.peerId,
+                                      friend.row
+                                    );
+                                  }}
+                                  className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-bold text-[#B42318] hover:bg-red-50 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <Ban className="w-3.5 h-3.5" />
+                                  <span>บล็อก</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </section>
             )}
 
@@ -3455,6 +3860,11 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
               onToggleFriend={handleToggleFriendStatus}
               onOpenPersonProfile={handleOpenFriendTarget}
               onMessagePerson={() => onNavigateRoute('chat')}
+              onUnfriendPerson={(name, uid) => handleRequestFriendAction('unfriend', name, uid)}
+              onBlockPerson={(name, uid) => handleRequestFriendAction('block', name, uid)}
+              busyKey={sbFriendBusyId}
+              sectionTitle="สมาชิกชุมชนที่แนะนำ"
+              sectionSubtitle={`รายชื่อตัวอย่างสำหรับสำรวจชุมชน · แตะเพื่อดูโปรไฟล์`}
             />
           </div>
         )}
@@ -4626,6 +5036,59 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
             onNavigateRoute('feed');
           }}
         />
+      )}
+
+      {friendActionConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="friend-action-confirm-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-white border border-[#EED0D6] shadow-[0_24px_60px_-20px_rgba(27,67,50,0.45)] p-5 space-y-4">
+            <div className="space-y-1.5">
+              <h4
+                id="friend-action-confirm-title"
+                className="text-base font-extrabold text-[#1B4332]"
+              >
+                {friendActionConfirm.kind === 'block'
+                  ? `ยืนยันการบล็อก ${friendActionConfirm.displayName}?`
+                  : `ยืนยันการเลิกเป็นเพื่อนกับ ${friendActionConfirm.displayName}?`}
+              </h4>
+              <p className="text-xs text-[#4C6B5D] leading-relaxed">
+                {friendActionConfirm.kind === 'block'
+                  ? 'โพสต์ของผู้ใช้นี้จะถูกซ่อนออกจากฟีดของคุณ และสถานะความสัมพันธ์จะถูกเปลี่ยนเป็นบล็อก'
+                  : 'คุณสามารถส่งคำขอเป็นเพื่อนใหม่อีกครั้งในภายหลังได้'}
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={friendActionSubmitting}
+                onClick={() => setFriendActionConfirm(null)}
+                className="min-h-[38px] px-4 rounded-xl bg-[#FDF2F4] hover:bg-[#F8E2E7] text-xs font-bold text-[#1B4332] border border-[#EED0D6] cursor-pointer disabled:opacity-60"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={friendActionSubmitting}
+                onClick={() => void handleConfirmFriendAction()}
+                className={`min-h-[38px] px-4 rounded-xl text-xs font-extrabold cursor-pointer disabled:opacity-60 ${
+                  friendActionConfirm.kind === 'block'
+                    ? 'bg-[#B42318] hover:bg-[#912018] text-white'
+                    : 'bg-[#1B4332] hover:bg-[#133225] text-[#F5DC8E] border border-[#D4AF37]'
+                }`}
+              >
+                {friendActionSubmitting
+                  ? 'กำลังดำเนินการ...'
+                  : friendActionConfirm.kind === 'block'
+                    ? 'ยืนยันบล็อก'
+                    : 'ยืนยันเลิกเป็นเพื่อน'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

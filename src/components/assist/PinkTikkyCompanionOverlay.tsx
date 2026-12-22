@@ -59,6 +59,16 @@ export interface PinkTikkyCompanionOverlayProps {
  * - Stage 3 (Returning User): Speaks timezone-aware daily greeting via Intl.DateTimeFormat
  *   without repeating legal consent, respecting 22:00-06:00 Sleep Curfew.
  */
+/**
+ * Optional Zero-Cost Static HTML5 <audio> clip slots (drop `.mp3`/`.m4a`/`.ogg` into `public/audio/`
+ * and set the matching path here — plays 100% natively on Pi Browser, Chrome, Android, and iOS).
+ */
+const STATIC_AUDIO_CLIPS: Partial<Record<'stage1' | 'stage2' | 'legalGate', string>> = {
+  // stage1: '/audio/pink-tikky-stage1.mp3',
+  // stage2: '/audio/pink-tikky-stage2.mp3',
+  // legalGate: '/audio/pink-tikky-legal-gate.mp3',
+};
+
 export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps> = ({
   activeScreen,
   entryGateOpen = false,
@@ -69,6 +79,12 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
 }) => {
   const { appLang, langMeta } = useAppLanguage();
   const [activeGpsRoute, setActiveGpsRoute] = useState<VoiceGpsCommandResult | null>(null);
+  const [tapToListenPrompt, setTapToListenPrompt] = useState<{
+    text: string;
+    listenForConsentReply: boolean;
+    staticAudioUrl?: string;
+  } | null>(null);
+  const silenceCheckTimerRef = useRef<number | null>(null);
 
   const voiceEngineRef = useRef<PinkTikkyVoiceEngine | null>(null);
   if (!voiceEngineRef.current) {
@@ -109,14 +125,23 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
   // Cleanly dispose singleton subscription ONLY when overlay unmounts
   useEffect(() => {
     return () => {
+      if (silenceCheckTimerRef.current !== null) {
+        window.clearTimeout(silenceCheckTimerRef.current);
+        silenceCheckTimerRef.current = null;
+      }
       voiceEngineRef.current?.dispose();
     };
   }, []);
 
   const speakWithGestureFallback = useCallback(
-    (text: string, listenForConsentReply: boolean = false) => {
+    (text: string, listenForConsentReply: boolean = false, staticAudioUrl?: string) => {
       const voice = voiceEngineRef.current;
       if (!voice) return;
+
+      if (silenceCheckTimerRef.current !== null) {
+        window.clearTimeout(silenceCheckTimerRef.current);
+        silenceCheckTimerRef.current = null;
+      }
 
       const consentAccepted = isLegalConsentAccepted();
       // Stage 1: listen directly for consent reply ("พาไปอ่าน", "ได้เลย", "โอเค")
@@ -127,34 +152,45 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
       voice.manualMuted = !shouldListen;
       voice.activeConversation = shouldListen;
 
-      // Keep queued until browser speechSynthesis ACTUALLY fires onstart (handles Chrome/Safari autoplay cleanly)
+      // Keep queued until browser speechSynthesis / HTML5 <audio> ACTUALLY starts
       let actuallyStarted = false;
       pendingSpeechRef.current = { text, listenForConsentReply };
 
-      const spoke = voice.speak(text, pinkTikkyVoiceSettings.getSettings().lang, {
+      const spoke = voice.speak(text, pinkTikkyVoiceSettings.getSettings().lang || 'th-TH', {
+        staticAudioUrl,
         onActualStart: () => {
           actuallyStarted = true;
+          if (silenceCheckTimerRef.current !== null) {
+            window.clearTimeout(silenceCheckTimerRef.current);
+            silenceCheckTimerRef.current = null;
+          }
           if (pendingSpeechRef.current?.text === text) {
             pendingSpeechRef.current = null;
           }
+          setTapToListenPrompt(null);
         },
         onError: () => {
           if (!actuallyStarted) {
             pendingSpeechRef.current = { text, listenForConsentReply };
+            setTapToListenPrompt({ text, listenForConsentReply, staticAudioUrl });
           }
         },
       });
       if (!spoke) {
         pendingSpeechRef.current = { text, listenForConsentReply };
+        setTapToListenPrompt({ text, listenForConsentReply, staticAudioUrl });
         return;
       }
 
-      // Double-check whether native speechSynthesis actually began producing audio
-      window.setTimeout(() => {
+      // 700ms silence guard: if WebView (Pi Browser / iOS) suppressed autoplay or speechSynthesis stayed silent,
+      // show a compact "แตะเพื่อฟัง" bar so users can unlock and hear Pink Tikky on tap.
+      silenceCheckTimerRef.current = window.setTimeout(() => {
+        silenceCheckTimerRef.current = null;
         if (actuallyStarted) {
           if (pendingSpeechRef.current?.text === text) {
             pendingSpeechRef.current = null;
           }
+          setTapToListenPrompt(null);
           return;
         }
         const synthActive =
@@ -165,10 +201,12 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
           if (pendingSpeechRef.current?.text === text) {
             pendingSpeechRef.current = null;
           }
+          setTapToListenPrompt(null);
         } else {
           pendingSpeechRef.current = { text, listenForConsentReply };
+          setTapToListenPrompt({ text, listenForConsentReply, staticAudioUrl });
         }
-      }, 650);
+      }, 700);
     },
     []
   );
@@ -355,7 +393,7 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
       pendingSpeechRef.current = null;
       // Short 180ms settle delay so Home mounts cleanly before Pink Tikky speaks seamlessly
       const timer = window.setTimeout(() => {
-        speakWithGestureFallback(STAGE2_POST_CONSENT_SPEECH, false);
+        speakWithGestureFallback(STAGE2_POST_CONSENT_SPEECH, false, STATIC_AUDIO_CLIPS.stage2);
       }, 180);
       return () => window.clearTimeout(timer);
     }
@@ -365,7 +403,7 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
       if (!hasSpokenStage1WelcomeRef.current) {
         hasSpokenStage1WelcomeRef.current = true;
         const timer = window.setTimeout(() => {
-          speakWithGestureFallback(STAGE1_CONSENT_WELCOME_SPEECH, true);
+          speakWithGestureFallback(STAGE1_CONSENT_WELCOME_SPEECH, true, STATIC_AUDIO_CLIPS.stage1);
         }, 220);
         return () => window.clearTimeout(timer);
       }
@@ -409,7 +447,8 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
       voice.activeConversation = true;
       voice.speak(
         STAGE1_LEGAL_GATEKEEPING_SPEECH,
-        pinkTikkyVoiceSettings.getSettings().lang
+        pinkTikkyVoiceSettings.getSettings().lang || 'th-TH',
+        { staticAudioUrl: STATIC_AUDIO_CLIPS.legalGate }
       );
     };
 
@@ -431,66 +470,119 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
     };
   }, [appLang]);
 
-  // Render ZERO popups on Home — only show an on-demand GPS Deep Link card if explicitly triggered
-  if (!activeGpsRoute) {
+  // Render ZERO popups on normal playback — show compact Tap-to-Listen bar ONLY when audio stays silent after 700ms
+  if (!activeGpsRoute && !tapToListenPrompt) {
     return null;
   }
 
   return (
-    <div
-      role="dialog"
-      aria-label="Pink Tikky Voice GPS Co-Pilot"
-      className="fixed bottom-[94px] lg:bottom-6 left-3.5 sm:left-6 z-[9990] w-[min(360px,calc(100vw-28px))] rounded-2xl bg-[#FFFDF8] border-2 border-[#0E4D34] shadow-2xl overflow-hidden"
-    >
-      <div className="bg-[#0E4D34] px-3.5 py-2.5 text-white border-b-2 border-[#D4AF37] flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <Compass className="w-4 h-4 text-[#F6D87E] shrink-0" />
-          <span className="text-xs font-extrabold text-[#F6D87E] truncate">
-            Pink Tikky · GPS Co-Pilot
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={() => setActiveGpsRoute(null)}
-          aria-label="ปิดการ์ดนำทาง GPS"
-          className="w-6 h-6 rounded-full hover:bg-white/15 flex items-center justify-center text-white/85 cursor-pointer"
+    <>
+      {tapToListenPrompt && !entryGateOpen && (
+        <div
+          role="region"
+          aria-label="แตะเพื่อฟังเสียงน้องพิงค์ ทิกกี้"
+          className="fixed bottom-[94px] lg:bottom-6 right-3.5 sm:right-6 z-[9989] w-[min(340px,calc(100vw-28px))] rounded-2xl bg-[#FFFDF8] border-2 border-[#D4AF37] shadow-xl px-3.5 py-2.5 flex items-center justify-between gap-2.5"
         >
-          <X className="w-3.5 h-3.5" />
-        </button>
-      </div>
-
-      <div className="p-3.5 space-y-2.5">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <p className="text-[10px] font-extrabold uppercase tracking-wide text-[#047857]">
-              เส้นทางพร้อมนำทาง
+          <div className="min-w-0 flex-1">
+            <p className="text-[11px] font-extrabold text-[#0E4D34] truncate">
+              น้องพิงค์ ทิกกี้ พร้อมเล่าให้ฟังค่ะ
             </p>
-            <p className="text-sm font-extrabold text-[#0E4D34] break-words">
-              📍 {activeGpsRoute.destination}
+            <p className="text-[10.5px] text-[#4C6B5D] line-clamp-1">
+              {tapToListenPrompt.text}
             </p>
           </div>
           <button
             type="button"
-            onClick={() => voiceEngineRef.current?.speak(activeGpsRoute.spokenConfirmation)}
-            title="ฟังเสียงยืนยันเส้นทาง"
-            className="w-7 h-7 rounded-full bg-white border border-[#10B981]/50 text-[#0E4D34] flex items-center justify-center shrink-0 cursor-pointer"
+            onClick={() => {
+              unlockMobileSpeechAutoplay();
+              const prompt = tapToListenPrompt;
+              setTapToListenPrompt(null);
+              pendingSpeechRef.current = null;
+              speakWithGestureFallback(
+                prompt.text,
+                prompt.listenForConsentReply,
+                prompt.staticAudioUrl
+              );
+            }}
+            className="min-h-[34px] px-3 rounded-xl bg-[#0E4D34] hover:bg-[#146445] text-[#F6D87E] border border-[#D4AF37] text-[11.5px] font-extrabold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
           >
-            <Volume2 className="w-3.5 h-3.5" />
+            <Volume2 className="w-3.5 h-3.5 shrink-0" />
+            <span>แตะเพื่อฟัง</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTapToListenPrompt(null);
+              pendingSpeechRef.current = null;
+            }}
+            aria-label="ปิดแถบเสียง"
+            className="w-6 h-6 rounded-full hover:bg-[#FDF2F4] flex items-center justify-center text-[#4C6B5D] shrink-0 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
+      )}
 
-        <a
-          href={activeGpsRoute.googleMapsUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="w-full py-2.5 px-3 rounded-xl bg-[#0E4D34] hover:bg-[#146445] text-[#F6D87E] border border-[#D4AF37] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm"
+      {activeGpsRoute && (
+        <div
+          role="dialog"
+          aria-label="Pink Tikky Voice GPS Co-Pilot"
+          className="fixed bottom-[94px] lg:bottom-6 left-3.5 sm:left-6 z-[9990] w-[min(360px,calc(100vw-28px))] rounded-2xl bg-[#FFFDF8] border-2 border-[#0E4D34] shadow-2xl overflow-hidden"
         >
-          <Navigation className="w-3.5 h-3.5" />
-          <span>เปิดนำทางใน Google Maps</span>
-          <ExternalLink className="w-3 h-3" />
-        </a>
-      </div>
-    </div>
+          <div className="bg-[#0E4D34] px-3.5 py-2.5 text-white border-b-2 border-[#D4AF37] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Compass className="w-4 h-4 text-[#F6D87E] shrink-0" />
+              <span className="text-xs font-extrabold text-[#F6D87E] truncate">
+                Pink Tikky · GPS Co-Pilot
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveGpsRoute(null)}
+              aria-label="ปิดการ์ดนำทาง GPS"
+              className="w-6 h-6 rounded-full hover:bg-white/15 flex items-center justify-center text-white/85 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="p-3.5 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[10px] font-extrabold uppercase tracking-wide text-[#047857]">
+                  เส้นทางพร้อมนำทาง
+                </p>
+                <p className="text-sm font-extrabold text-[#0E4D34] break-words">
+                  📍 {activeGpsRoute.destination}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  unlockMobileSpeechAutoplay();
+                  voiceEngineRef.current?.speak(activeGpsRoute.spokenConfirmation);
+                }}
+                title="ฟังเสียงยืนยันเส้นทาง"
+                className="w-7 h-7 rounded-full bg-white border border-[#10B981]/50 text-[#0E4D34] flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <a
+              href={activeGpsRoute.googleMapsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full py-2.5 px-3 rounded-xl bg-[#0E4D34] hover:bg-[#146445] text-[#F6D87E] border border-[#D4AF37] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm"
+            >
+              <Navigation className="w-3.5 h-3.5" />
+              <span>เปิดนำทางใน Google Maps</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+        </div>
+      )}
+    </>
   );
 };
 

@@ -676,6 +676,84 @@ export function usePinkTikkyVoiceSettings(): PinkTikkyVoiceSettingsState {
 let cachedLoadedVoices: SpeechSynthesisVoice[] = [];
 let mobileSpeechUnlocked = false;
 let voicesWarmupBound = false;
+let sharedUnlockAudioCtx: AudioContext | null = null;
+let activeStaticAudioEl: HTMLAudioElement | null = null;
+
+/**
+ * Returns currently cached SpeechSynthesis voices synchronously (never blocks user gesture).
+ */
+export function getCachedLoadedVoices(): SpeechSynthesisVoice[] {
+  return cachedLoadedVoices;
+}
+
+/**
+ * Stops any currently playing static HTML5 <audio> clip (`public/audio/*`).
+ */
+export function stopStaticAudioClip(): void {
+  if (!activeStaticAudioEl) return;
+  try {
+    activeStaticAudioEl.pause();
+    activeStaticAudioEl.currentTime = 0;
+  } catch {
+    // Ignore media element errors safely
+  }
+  activeStaticAudioEl = null;
+}
+
+/**
+ * Zero-cost standard HTML5 <audio> player for static clips placed in `public/audio/*`.
+ * Works consistently across Pi Browser WebView, Chrome, Android, and iOS.
+ */
+export function playStaticAudioClip(
+  url: string,
+  options?: {
+    volume?: number;
+    playbackRate?: number;
+    onStart?: () => void;
+    onEnd?: () => void;
+    onError?: () => void;
+  }
+): boolean {
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') {
+    options?.onError?.();
+    return false;
+  }
+  const cleanUrl = (url || '').trim();
+  if (!cleanUrl) {
+    options?.onError?.();
+    return false;
+  }
+  stopStaticAudioClip();
+  try {
+    const audio = new Audio(cleanUrl);
+    audio.preload = 'auto';
+    (audio as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
+    audio.volume = typeof options?.volume === 'number' ? Math.min(1, Math.max(0, options.volume)) : 1;
+    if (typeof options?.playbackRate === 'number' && Number.isFinite(options.playbackRate)) {
+      audio.playbackRate = Math.min(1.5, Math.max(0.7, options.playbackRate));
+    }
+    let ended = false;
+    const finish = (isError: boolean) => {
+      if (ended) return;
+      ended = true;
+      if (activeStaticAudioEl === audio) activeStaticAudioEl = null;
+      if (isError) options?.onError?.();
+      else options?.onEnd?.();
+    };
+    audio.onplaying = () => options?.onStart?.();
+    audio.onended = () => finish(false);
+    audio.onerror = () => finish(true);
+    activeStaticAudioEl = audio;
+    const playPromise = audio.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => finish(true));
+    }
+    return true;
+  } catch {
+    options?.onError?.();
+    return false;
+  }
+}
 
 /**
  * Pre-warms browser speechSynthesis voices list immediately so neural female voices
@@ -713,12 +791,32 @@ function bindVoiceWarmup(): void {
 bindVoiceWarmup();
 
 /**
- * Mobile Autoplay Unlock (iOS Safari / Android Chrome / Pi Browser):
- * Must be called inside a user click/touch gesture. Calls resume() and speaks a silent
- * 0-volume warmup utterance once so subsequent async female TTS playback is never blocked.
+ * Mobile & WebView Autoplay Unlock (iOS Safari / Android Chrome / Pi Browser):
+ * Must be called inside a user click/touch gesture. Unlocks both Web Audio / HTML5 Audio
+ * and Web Speech `speechSynthesis` once so subsequent playback is never silently blocked.
  */
 export function unlockMobileSpeechAutoplay(): void {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  if (typeof window === 'undefined') return;
+
+  // 1. Unlock standard Web Audio API (for cross-browser WebView audio activation)
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (AudioCtx) {
+      if (!sharedUnlockAudioCtx) {
+        sharedUnlockAudioCtx = new AudioCtx();
+      }
+      if (sharedUnlockAudioCtx.state === 'suspended') {
+        void sharedUnlockAudioCtx.resume().catch(() => {});
+      }
+    }
+  } catch {
+    // Ignore restricted AudioContext environments safely
+  }
+
+  // 2. Unlock Web Speech API
+  if (!('speechSynthesis' in window)) return;
   bindVoiceWarmup();
   const synth = window.speechSynthesis;
   try {

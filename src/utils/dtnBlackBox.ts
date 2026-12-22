@@ -942,12 +942,19 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 /**
  * Default Real Origin Transport for Aerospace DTN Black Box:
- * Sends compressed Zero-PII bundles to POST /api/dtn/ingest with SHA-256 verification.
+ * On static hosting (e.g. Cloudflare Workers static assets), `/api/dtn/ingest` does not exist.
+ * Only transmits when an explicit external relay URL is configured via `VITE_DTN_INGEST_URL`;
+ * otherwise keeps Zero-PII bundles safely queued in IndexedDB with zero 404 network calls.
  */
 async function defaultOriginDtnTransport(bundle: DtnBundleRecord): Promise<boolean> {
-  if (typeof fetch !== 'function') return false;
+  const configuredEndpoint =
+    (typeof import.meta !== 'undefined'
+      ? (import.meta.env?.VITE_DTN_INGEST_URL as string | undefined)
+      : undefined
+    )?.trim() || '';
+  if (!configuredEndpoint || typeof fetch !== 'function') return false;
   try {
-    const resp = await fetch('/api/dtn/ingest', {
+    const resp = await fetch(configuredEndpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

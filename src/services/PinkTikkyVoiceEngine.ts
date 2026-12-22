@@ -24,6 +24,7 @@ import {
   cancelActiveSpeechSynthesis,
   clampFemaleSpeechPitch,
   clampFemaleSpeechRate,
+  getCachedLoadedVoices,
   getNextProactiveKeepAlivePrompt,
   getStopConversationFarewell,
   hasVerifiedFemaleVoiceLoaded,
@@ -33,8 +34,10 @@ import {
   normalizeVoiceLang,
   notifyPinkTikkyMicClaimed,
   pinkTikkyVoiceSettings,
+  playStaticAudioClip,
   selectBestVoice,
   speakWithPinkTikkyVoice,
+  stopStaticAudioClip,
   unlockMobileSpeechAutoplay,
   waitForVoices,
   type PinkTikkyVoiceSettingsState,
@@ -1297,6 +1300,7 @@ export class PinkTikkyVoiceEngine {
     this.isListening = false;
 
     this.resetRecognitionInstance();
+    stopStaticAudioClip();
     cancelActiveSpeechSynthesis();
     this.stopMediaStreamTracks();
     this.emitState();
@@ -1332,11 +1336,12 @@ export class PinkTikkyVoiceEngine {
     options?: {
       ignoreMute?: boolean;
       suppressKeepAlive?: boolean;
+      staticAudioUrl?: string;
       onActualStart?: () => void;
       onError?: () => void;
     }
   ): boolean {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    if (typeof window === 'undefined') {
       return false;
     }
 
@@ -1368,13 +1373,59 @@ export class PinkTikkyVoiceEngine {
     }
     this.emitState();
 
-    const synth = window.speechSynthesis;
+    const dispatchLipPulse = (phase: 'start' | 'boundary' | 'end', intensity: number, rate = 1) => {
+      if (typeof window === 'undefined') return;
+      window.dispatchEvent(
+        new CustomEvent<{ phase: 'start' | 'boundary' | 'end'; intensity: number; rate: number }>(
+          'pink-tikky-lip-pulse',
+          { detail: { phase, intensity, rate } }
+        )
+      );
+    };
 
-    const dispatchUtterance = (voices: SpeechSynthesisVoice[]) => {
-      if (generation !== this.speakGenerationId) {
+    const resumeAfterSpeech = () => {
+      if (!this.manualMuted && !this.userStoppedConversation) {
+        if (this.handsFreeMode || this.proactiveKeepAlive) {
+          if (this.proactiveKeepAlive) {
+            this.activeConversation = true;
+          }
+          this.clearResumeListeningTimer();
+          const resumeDelay = isMobileVoiceDevice()
+            ? Math.max(this.postSpeechResumeDelayMs, 380)
+            : this.postSpeechResumeDelayMs;
+          this.resumeListeningTimer = setTimeout(() => {
+            this.resumeListeningTimer = null;
+            if (!this.manualMuted && !this.userStoppedConversation && !this.isSpeaking) {
+              this.startRecognitionInternal(false);
+              if (this.proactiveKeepAlive && !options?.suppressKeepAlive) {
+                this.scheduleProactiveKeepAlive();
+              }
+            }
+          }, resumeDelay);
+        }
+      }
+    };
+
+    const handleSpeechFinished = (hadError = false) => {
+      if (generation !== this.speakGenerationId) return;
+      this.isSpeaking = false;
+      this.currentSpokenText = '';
+      dispatchLipPulse('end', 0);
+      this.emitState();
+      if (hadError) {
+        options?.onError?.();
+      }
+      resumeAfterSpeech();
+    };
+
+    const startWebSpeechFallback = () => {
+      if (generation !== this.speakGenerationId) return;
+      if (!('speechSynthesis' in window)) {
+        handleSpeechFinished(true);
         return;
       }
 
+      const synth = window.speechSynthesis;
       const latestSettings = pinkTikkyVoiceSettings.getSettings();
       if (latestSettings.isMuted && !options?.ignoreMute) {
         this.isSpeaking = false;
@@ -1383,82 +1434,45 @@ export class PinkTikkyVoiceEngine {
         return;
       }
 
-      const effectiveLang = langOverride ? normalizeVoiceLang(langOverride) : latestSettings.lang;
-      const chosenVoice = selectBestVoice(voices, effectiveLang, 'female');
+      // Cross-browser safe: read voices synchronously so WebView NEVER loses UserActivation!
+      // If `getVoices()` is empty (common on Pi Browser / Android WebView), fall back to `effectiveLang` / `'th-TH'`.
+      let availableVoices: SpeechSynthesisVoice[] = [];
+      try {
+        const direct = synth.getVoices();
+        availableVoices = direct && direct.length > 0 ? direct : getCachedLoadedVoices();
+      } catch {
+        availableVoices = getCachedLoadedVoices();
+      }
 
-      // Cancel only if switching away from an active/pending utterance
-      cancelActiveSpeechSynthesis();
+      const effectiveLang = normalizeVoiceLang(langOverride || latestSettings.lang || 'th-TH') || 'th-TH';
+      const chosenVoice = availableVoices.length > 0 ? selectBestVoice(availableVoices, effectiveLang, 'female') : null;
+
+      // Cancel only if an utterance is actively speaking or queued (avoids stalling idle WebView queues)
+      if (synth.speaking || synth.pending) {
+        cancelActiveSpeechSynthesis();
+      }
       if (synth.paused) {
         synth.resume();
       }
 
       const utterance = new SpeechSynthesisUtterance(spokenText);
-      utterance.lang = chosenVoice?.lang || effectiveLang;
+      utterance.lang = chosenVoice?.lang || effectiveLang || 'th-TH';
       if (chosenVoice) {
         utterance.voice = chosenVoice;
       }
       utterance.rate = clampFemaleSpeechRate(latestSettings.rate);
       utterance.pitch = clampFemaleSpeechPitch(latestSettings.pitch);
 
-      const dispatchLipPulse = (phase: 'start' | 'boundary' | 'end', intensity: number) => {
-        if (typeof window === 'undefined') return;
-        window.dispatchEvent(
-          new CustomEvent<{ phase: 'start' | 'boundary' | 'end'; intensity: number; rate: number }>(
-            'pink-tikky-lip-pulse',
-            {
-              detail: {
-                phase,
-                intensity,
-                rate: utterance.rate,
-              },
-            }
-          )
-        );
-      };
-
-      const handleSpeechFinished = (hadError = false) => {
-        if (generation !== this.speakGenerationId) return;
-        this.isSpeaking = false;
-        this.currentSpokenText = '';
-        dispatchLipPulse('end', 0);
-        this.emitState();
-        if (hadError) {
-          options?.onError?.();
-        }
-
-        // After finishing speech: auto-resume listening & arm 6–8s Proactive Keep-Alive
-        if (!this.manualMuted && !this.userStoppedConversation) {
-          if (this.handsFreeMode || this.proactiveKeepAlive) {
-            if (this.proactiveKeepAlive) {
-              this.activeConversation = true;
-            }
-            this.clearResumeListeningTimer();
-            const resumeDelay = isMobileVoiceDevice()
-              ? Math.max(this.postSpeechResumeDelayMs, 380)
-              : this.postSpeechResumeDelayMs;
-            this.resumeListeningTimer = setTimeout(() => {
-              this.resumeListeningTimer = null;
-              if (!this.manualMuted && !this.userStoppedConversation && !this.isSpeaking) {
-                this.startRecognitionInternal(false);
-                if (this.proactiveKeepAlive && !options?.suppressKeepAlive) {
-                  this.scheduleProactiveKeepAlive();
-                }
-              }
-            }, resumeDelay);
-          }
-        }
-      };
-
       utterance.onstart = () => {
         if (generation !== this.speakGenerationId) return;
         options?.onActualStart?.();
-        dispatchLipPulse('start', 0.9);
+        dispatchLipPulse('start', 0.9, utterance.rate);
       };
       utterance.onboundary = (event: SpeechSynthesisEvent) => {
         if (generation !== this.speakGenerationId) return;
         const charLen = typeof event.charLength === 'number' && event.charLength > 0 ? event.charLength : 3;
         const intensity = Math.min(1, 0.55 + (charLen % 5) * 0.11);
-        dispatchLipPulse('boundary', intensity);
+        dispatchLipPulse('boundary', intensity, utterance.rate);
       };
       utterance.onend = () => handleSpeechFinished(false);
       utterance.onerror = () => handleSpeechFinished(true);
@@ -1471,22 +1485,38 @@ export class PinkTikkyVoiceEngine {
       } catch {
         handleSpeechFinished(true);
       }
+
+      // Warm up voices asynchronously in the background for NEXT utterance without blocking this gesture
+      if (availableVoices.length === 0 || !hasVerifiedFemaleVoiceLoaded(availableVoices, effectiveLang)) {
+        void waitForVoices(1200, effectiveLang);
+      }
     };
 
-    // Speak synchronously ONLY if a verified female voice for targetLang is already hydrated;
-    // otherwise wait briefly for voiceschanged so neural female voices (Premwadee/Kanya/Google Thai) load!
-    const targetLang = langOverride ? normalizeVoiceLang(langOverride) : settings.lang;
-    const syncVoices = synth.getVoices();
-    const canSpeakSyncWithFemaleVoice =
-      syncVoices &&
-      syncVoices.length > 0 &&
-      hasVerifiedFemaleVoiceLoaded(syncVoices, targetLang);
-
-    if (canSpeakSyncWithFemaleVoice) {
-      dispatchUtterance(syncVoices);
-    } else {
-      void waitForVoices(1800, targetLang).then(dispatchUtterance);
+    // Tier 1 (Zero-Cost Static HTML5 <audio> slot for `public/audio/*`):
+    // Plays directly on Pi Browser, Chrome, Android, and iOS; falls back to Web Speech if unavailable.
+    if (options?.staticAudioUrl) {
+      const startedStatic = playStaticAudioClip(options.staticAudioUrl, {
+        playbackRate: clampFemaleSpeechRate(settings.rate),
+        onStart: () => {
+          if (generation !== this.speakGenerationId) return;
+          options?.onActualStart?.();
+          dispatchLipPulse('start', 0.88, clampFemaleSpeechRate(settings.rate));
+        },
+        onEnd: () => handleSpeechFinished(false),
+        onError: () => {
+          if (generation !== this.speakGenerationId) return;
+          startWebSpeechFallback();
+        },
+      });
+      if (startedStatic) return true;
     }
+
+    // Tier 2 (Standard Web Speech API invoked synchronously inside the user gesture)
+    if (!('speechSynthesis' in window)) {
+      handleSpeechFinished(true);
+      return false;
+    }
+    startWebSpeechFallback();
     return true;
   }
 }

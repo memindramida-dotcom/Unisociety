@@ -1,5 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { MessageCircle, Search, UserCheck, UserPlus, Users } from 'lucide-react';
+import {
+  Ban,
+  MessageCircle,
+  MoreHorizontal,
+  Search,
+  UserCheck,
+  UserMinus,
+  UserPlus,
+  Users,
+} from 'lucide-react';
 import { FeedPersonAvatar } from '../feed/FeedArtwork';
 import type {
   FriendRelationStatus,
@@ -10,9 +19,14 @@ import type {
 interface ProfileFriendsTabProps {
   people: ProfileCommunityPerson[];
   friendStatuses: Record<string, FriendRelationStatus>;
-  onToggleFriend: (personName: string) => void;
+  onToggleFriend: (personName: string, targetUid?: string) => void;
   onOpenPersonProfile: (target: ProfileTargetDescriptor) => void;
   onMessagePerson: (personName: string) => void;
+  onUnfriendPerson?: (personName: string, targetUid?: string) => void;
+  onBlockPerson?: (personName: string, targetUid?: string) => void;
+  busyKey?: string | null;
+  sectionTitle?: string;
+  sectionSubtitle?: string;
 }
 
 export const ProfileFriendsTab: React.FC<ProfileFriendsTabProps> = ({
@@ -21,9 +35,15 @@ export const ProfileFriendsTab: React.FC<ProfileFriendsTabProps> = ({
   onToggleFriend,
   onOpenPersonProfile,
   onMessagePerson,
+  onUnfriendPerson,
+  onBlockPerson,
+  busyKey = null,
+  sectionTitle = 'สมาชิกที่แนะนำ',
+  sectionSubtitle,
 }) => {
   const [query, setQuery] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'mutual'>('all');
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -46,9 +66,9 @@ export const ProfileFriendsTab: React.FC<ProfileFriendsTabProps> = ({
       {/* Header + Search Bar (Facebook Friends Header) */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h3 className="text-lg font-extrabold text-[#1B4332]">เพื่อน</h3>
+          <h3 className="text-lg font-extrabold text-[#1B4332]">{sectionTitle}</h3>
           <p className="text-xs font-medium text-[#4C6B5D] tabular-nums">
-            ทั้งหมด {people.length} คน · แตะที่ชื่อหรือรูปเพื่อเปิดหน้าโปรไฟล์
+            {sectionSubtitle ?? `ทั้งหมด ${people.length} คน · แตะที่ชื่อหรือรูปเพื่อเปิดหน้าโปรไฟล์`}
           </p>
         </div>
 
@@ -136,11 +156,12 @@ export const ProfileFriendsTab: React.FC<ProfileFriendsTabProps> = ({
                   </div>
                 </button>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0 relative">
                   <button
                     type="button"
-                    onClick={() => onToggleFriend(person.name)}
-                    className={`min-h-[36px] px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                    disabled={busyKey === person.id || busyKey === person.name}
+                    onClick={() => onToggleFriend(person.name, person.id)}
+                    className={`min-h-[36px] px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
                       status === 'friend'
                         ? 'bg-[#FDF2F4] hover:bg-[#F8E2E7] text-[#1B4332] border border-[#D4AF37]/60'
                         : status === 'requested'
@@ -171,6 +192,56 @@ export const ProfileFriendsTab: React.FC<ProfileFriendsTabProps> = ({
                   >
                     <MessageCircle className="w-4 h-4 text-[#C49B33]" />
                   </button>
+                  {(onUnfriendPerson || onBlockPerson) && (
+                    <div className="relative">
+                      <button
+                        type="button"
+                        aria-label={`จัดการความสัมพันธ์กับ ${person.name}`}
+                        aria-expanded={openMenuId === person.id}
+                        onClick={() =>
+                          setOpenMenuId((prev) => (prev === person.id ? null : person.id))
+                        }
+                        className="min-w-[36px] min-h-[36px] rounded-xl bg-[#FDF2F4] hover:bg-[#F8E2E7] text-[#1B4332] border border-[#EED0D6] flex items-center justify-center cursor-pointer"
+                      >
+                        <MoreHorizontal className="w-4 h-4 text-[#5C7468]" />
+                      </button>
+                      {openMenuId === person.id && (
+                        <div
+                          role="menu"
+                          className="absolute right-0 top-full mt-1.5 w-40 rounded-2xl bg-white border border-[#EED0D6] shadow-[0_14px_30px_-10px_rgba(27,67,50,0.22)] p-1.5 z-30 space-y-0.5"
+                        >
+                          {onUnfriendPerson && status === 'friend' && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                onUnfriendPerson(person.name, person.id);
+                              }}
+                              className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-bold text-[#1B4332] hover:bg-[#FDF2F4] flex items-center gap-2 cursor-pointer"
+                            >
+                              <UserMinus className="w-3.5 h-3.5 text-[#C49B33]" />
+                              <span>เลิกเป็นเพื่อน</span>
+                            </button>
+                          )}
+                          {onBlockPerson && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                onBlockPerson(person.name, person.id);
+                              }}
+                              className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-bold text-[#B42318] hover:bg-red-50 flex items-center gap-2 cursor-pointer"
+                            >
+                              <Ban className="w-3.5 h-3.5" />
+                              <span>บล็อก</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             );

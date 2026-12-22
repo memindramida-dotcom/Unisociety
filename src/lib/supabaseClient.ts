@@ -159,6 +159,111 @@ export function getAcceptedFriendIdsFromRows(
 }
 
 /**
+ * Extracts all user IDs blocked in either direction from `friendships` rows (`status === 'blocked'`).
+ */
+export function getBlockedUserIdsFromRows(
+  rows: ReadonlyArray<SupabaseFriendshipRecord>,
+  viewerUserId?: string | null
+): string[] {
+  if (!isRealAccountUid(viewerUserId)) return [];
+  const uid = viewerUserId.trim();
+  const ids = new Set<string>();
+  for (const row of rows) {
+    if (row.status !== 'blocked') continue;
+    const peerId = row.requester_id === uid ? row.addressee_id : row.addressee_id === uid ? row.requester_id : '';
+    if (isRealAccountUid(peerId) && peerId !== uid) {
+      ids.add(peerId.trim());
+    }
+  }
+  return Array.from(ids);
+}
+
+// ============================================================================
+// CENTRAL NEGATIVE SIGNALS (Local-First `blockedIds` + `notInterestedIds`)
+// ============================================================================
+
+const LOCAL_BLOCKED_IDS_KEY = 'unisociety_feed_blocked_ids_v1';
+const LOCAL_NOT_INTERESTED_KEY = 'unisociety_feed_not_interested_v1';
+const MAX_NEGATIVE_SIGNAL_ITEMS = 500;
+
+function readLocalStringList(storageKey: string): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(
+        parsed
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .map((item) => item.trim())
+      )
+    ).slice(0, MAX_NEGATIVE_SIGNAL_ITEMS);
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalStringList(storageKey: string, items: ReadonlyArray<string>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const unique = Array.from(
+      new Set(items.filter((v) => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim()))
+    ).slice(0, MAX_NEGATIVE_SIGNAL_ITEMS);
+    window.localStorage.setItem(storageKey, JSON.stringify(unique));
+  } catch {
+    // Ignore storage quota restrictions safely
+  }
+}
+
+export function loadBlockedUserIds(): string[] {
+  return readLocalStringList(LOCAL_BLOCKED_IDS_KEY);
+}
+
+export function saveBlockedUserIds(ids: ReadonlyArray<string>): string[] {
+  const unique = Array.from(
+    new Set(ids.filter((v) => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim()))
+  ).slice(0, MAX_NEGATIVE_SIGNAL_ITEMS);
+  writeLocalStringList(LOCAL_BLOCKED_IDS_KEY, unique);
+  return unique;
+}
+
+export function loadNotInterestedPostIds(): string[] {
+  return readLocalStringList(LOCAL_NOT_INTERESTED_KEY);
+}
+
+export function addNotInterestedPostId(postId: string): string[] {
+  const clean = (postId || '').trim();
+  const current = readLocalStringList(LOCAL_NOT_INTERESTED_KEY);
+  if (!clean) return current;
+  const next = [clean, ...current.filter((id) => id !== clean)].slice(0, MAX_NEGATIVE_SIGNAL_ITEMS);
+  writeLocalStringList(LOCAL_NOT_INTERESTED_KEY, next);
+  return next;
+}
+
+/**
+ * Central negative-signal filter: removes posts authored by blocked users or marked "not interested".
+ * Public posts from everyone else remain visible (Cold-Start Public-by-Default).
+ */
+export function filterOutNegativeSignals<T extends { id?: string | null; author_id?: string | null }>(
+  rows: ReadonlyArray<T>,
+  blockedIds?: ReadonlyArray<string>,
+  notInterestedIds?: ReadonlyArray<string>
+): T[] {
+  const blockedSet = new Set((blockedIds ?? []).map((id) => id.trim()).filter(Boolean));
+  const hiddenSet = new Set((notInterestedIds ?? []).map((id) => id.trim()).filter(Boolean));
+  if (blockedSet.size === 0 && hiddenSet.size === 0) return Array.from(rows);
+  return rows.filter((row) => {
+    const pid = typeof row.id === 'string' ? row.id.trim() : '';
+    const aid = typeof row.author_id === 'string' ? row.author_id.trim() : '';
+    if (pid && hiddenSet.has(pid)) return false;
+    if (aid && blockedSet.has(aid)) return false;
+    return true;
+  });
+}
+
+/**
  * Builds a permanent shareable permalink for a post using the active origin.
  */
 export function buildPostPermalink(postId: string): string {
@@ -227,6 +332,8 @@ export interface SupabaseReadOptions {
   viewerUserId?: string | null;
   /** Optional confirmed accepted friend UIDs so `friends` / `followers` posts are visible to accepted friends. */
   friendIds?: ReadonlyArray<string>;
+  /** Optional blocked user UIDs merged with Local-First negative signals. */
+  blockedIds?: ReadonlyArray<string>;
   /** Optional keyset cursor (created_at, id) for deterministic O(log N) pagination without OFFSET. */
   cursor?: SupabasePostsCursor | null;
 }
@@ -751,14 +858,49 @@ export async function fetchSupabasePosts(
         ...row,
         media_urls: sanitizeMediaUrls(row.media_urls),
       }));
-      return { ok: true, data: filterPostsByPrivacy(sanitized, viewerId, cleanFriendIds), error: null };
+      return {
+        ok: true,
+        data: filterOutNegativeSignals(
+          filterPostsByPrivacy(sanitized, viewerId, cleanFriendIds),
+          options?.blockedIds
+        ),
+        error: null,
+      };
     }
   );
 
-  // Double-enforce privacy filter on cached reads too
+  // Double-enforce privacy & negative-signal filters on cached reads too
   return {
     ...result,
-    data: filterPostsByPrivacy(result.data, viewerId, cleanFriendIds),
+    data: filterOutNegativeSignals(
+      filterPostsByPrivacy(result.data, viewerId, cleanFriendIds),
+      options?.blockedIds
+    ),
+  };
+}
+
+/**
+ * Cold-Start & Guest Public Discovery Reader (Zero-PII, Zero-Cost):
+ * - Fetches ONLY `privacy = 'public' OR privacy IS NULL` posts (never touches `profiles` or `friendships`).
+ * - Strictly Cache-First (5-min TTL) + 60s network rate-limit floor via `runCachedRateLimitedResult`.
+ * - Filters out Local-First `blockedIds` and `notInterestedIds`.
+ */
+export async function fetchSupabasePublicDiscoveryPosts(
+  limitCount = 25,
+  options?: Pick<SupabaseReadOptions, 'forceRefresh' | 'cursor' | 'blockedIds'> & {
+    notInterestedIds?: ReadonlyArray<string>;
+  }
+): Promise<SupabaseResult<SupabasePostRecord[]>> {
+  const res = await fetchSupabasePosts(limitCount, {
+    allowNetwork: true,
+    forceRefresh: options?.forceRefresh,
+    viewerUserId: null,
+    cursor: options?.cursor,
+    blockedIds: options?.blockedIds,
+  });
+  return {
+    ...res,
+    data: filterOutNegativeSignals(res.data, options?.blockedIds, options?.notInterestedIds),
   };
 }
 

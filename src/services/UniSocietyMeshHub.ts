@@ -779,34 +779,41 @@ class UniSocietyMeshHubController {
     let modeDescriptionTh =
       'เชื่อมต่อปกติ (ปริมาณใช้งานเบาบาง) ทำงานเบาๆ ไม่หน่วงเครื่องและถนอมแบตเตอรี่';
 
+    const hasExternalRelay = RELAY_NODES.length > 0 && Boolean(this.fastestRelayUrl);
     if (isOfflineOrUnstable) {
       adaptiveMode = 'OFFLINE_LOCAL';
       statusBadge = 'Offline Local';
       modeTitleTh = !this.isOnline
-        ? 'โหมดออฟไลน์โลคอล (Offline Local)'
-        : 'เน็ตไม่เสถียร — สลับใช้แคชโลคอลอัตโนมัติ';
+        ? 'โหมดออฟไลน์ในเครื่อง (IndexedDB Cache)'
+        : 'เน็ตไม่เสถียร — ใช้แคชในเครื่องอัตโนมัติ';
       modeDescriptionTh =
-        'ดึงข้อมูลที่แคชไว้ในเครื่องมาแสดงได้ต่อเนื่องทันที และเก็บคิวคำสั่งไว้ซิงก์อัตโนมัติเมื่อสัญญาณกลับมา';
+        'ดึงข้อมูลที่แคชไว้ใน IndexedDB ของเครื่องนี้มาแสดงได้ต่อเนื่อง และเก็บคิวไว้รอซิงก์เมื่อสัญญาณกลับมา (P2P Relay ภายนอกยังไม่เชื่อมต่อ)';
     } else if (this.hubConsentGranted && isDesktopRelayEligible && !batterySaverActive) {
       adaptiveMode = 'DESKTOP_RELAY';
       statusBadge = 'Hub Active';
-      modeTitleTh = 'โหนดสำรองคอมพิวเตอร์พร้อมทำงาน (Desktop Relay)';
-      modeDescriptionTh =
-        'ตรวจพบการใช้งานผ่านคอมพิวเตอร์และได้รับความยินยอมแล้ว พร้อมช่วยเป็นโหนดสำรองกระจายข้อมูลแบบ Zero-PII';
+      modeTitleTh = hasExternalRelay
+        ? 'พร้อมทำงานกับ Relay ภายนอก (Desktop + IndexedDB)'
+        : 'โหนดในเครื่องพร้อมทำงาน (Local Timer & Cache · ยังไม่ต่อ P2P Relay)';
+      modeDescriptionTh = hasExternalRelay
+        ? 'เชื่อมต่อ Relay ภายนอกและเก็บแคช Zero-PII ในเครื่องแล้ว • ส่ง Heartbeat ขึ้น Firestore เฉพาะบัญชีที่ยืนยันอีเมลแล้ว'
+        : 'กำลังเก็บแคช Zero-PII และนับรอบในเครื่อง (IndexedDB) • ส่ง Heartbeat ขึ้น Firestore เฉพาะบัญชีที่ยืนยันอีเมลแล้ว • P2P Relay ภายนอกยังไม่เชื่อมต่อ';
     } else if (this.hubConsentGranted && effectiveTrafficHigh && !batterySaverActive) {
       adaptiveMode = 'HUB_CROWD_SHARD';
       statusBadge = 'Hub Active';
-      modeTitleTh = 'โหมดช่วยกระจายข้อมูลซัพพลายเชน (Zero-PII Hub)';
-      modeDescriptionTh =
-        'ช่วงผู้ใช้งานหนาแน่น ระบบช่วยแบ่งย่อยและแคชข้อมูลสาธารณะแบบ Zero-PII เพื่อช่วยกระจายภาระเครือข่ายให้ลื่นไหล';
+      modeTitleTh = hasExternalRelay
+        ? 'แคช Zero-PII + เชื่อมต่อ Relay ภายนอก'
+        : 'โหมดแคชในเครื่อง Zero-PII (ยังไม่ต่อ P2P Relay)';
+      modeDescriptionTh = hasExternalRelay
+        ? 'แคชข้อมูลสาธารณะแบบ Zero-PII ใน IndexedDB และเชื่อมต่อ Relay ภายนอก • Firestore Heartbeat เฉพาะบัญชีที่ยืนยันอีเมลแล้ว'
+        : 'แคชข้อมูลสาธารณะแบบ Zero-PII ใน IndexedDB ของเครื่องนี้ • Firestore Heartbeat เฉพาะบัญชีที่ยืนยันอีเมลแล้ว • P2P Relay ภายนอกยังไม่เชื่อมต่อ';
     } else if (this.hubConsentGranted) {
       adaptiveMode = 'ONLINE_POWER_SAVER';
       statusBadge = 'Online';
       modeTitleTh = batterySaverActive
-        ? 'โหมดประหยัดพลังงานอัตโนมัติ (ถนอมแบต/เน็ต)'
-        : 'โหมดออนไลน์ประหยัดพลังงาน (Hub สแตนด์บาย)';
+        ? 'โหมดประหยัดพลังงาน (Local Cache)'
+        : 'โหมดสแตนด์บายในเครื่อง (Local Cache & Timer)';
       modeDescriptionTh =
-        'พร้อมสลับช่วยกระจายข้อมูล Zero-PII ทันทีเมื่อมีผู้ใช้งานหนาแน่น โดยไม่กินแบตเตอรี่ขณะพัก';
+        'เก็บแคช Zero-PII ใน IndexedDB แบบประหยัดพลังงาน • ส่ง Heartbeat ขึ้น Firestore เฉพาะบัญชีที่ยืนยันอีเมลแล้ว • P2P Relay ภายนอกยังไม่เชื่อมต่อ';
     }
 
     const totalBytes = this.shards.reduce((acc, s) => acc + (s.bytes || 0), 0);
@@ -1545,7 +1552,9 @@ class UniSocietyMeshHubController {
         : 'healthy';
     let firestoreNote = isFirestoreQuotaPaused()
       ? 'ติดโควตาฟรีวันนี้ — สลับใช้ IndexedDB อัตโนมัติ'
-      : 'เชื่อมต่อฐานข้อมูลกลางปกติ';
+      : auth.currentUser?.emailVerified
+        ? 'ซิงก์ Metadata Heartbeat ได้ (บัญชีที่ยืนยันอีเมลแล้ว)'
+        : 'พักส่ง Heartbeat — ส่งเฉพาะบัญชีที่ยืนยันอีเมลแล้ว';
 
     if (this.isOnline && !isFirestoreQuotaPaused()) {
       const startFs = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -1647,7 +1656,7 @@ class UniSocietyMeshHubController {
       },
       {
         id: 'cloudflare-worker',
-        label: 'Cloudflare Worker Relay (Free Tier)',
+        label: 'Cloudflare Worker Relay (External P2P)',
         kind: 'cloudflare',
         status: cfEndpoint
           ? cfInfo?.status === 'online'
@@ -1659,13 +1668,13 @@ class UniSocietyMeshHubController {
         lastCheckedAt: cfInfo?.lastCheckedAt ?? null,
         note: cfEndpoint
           ? cfInfo?.status === 'online'
-            ? 'ออนไลน์พร้อมรับ Race-to-First'
-            : 'ปลายทางไม่ตอบสนอง — ข้ามอัตโนมัติ'
-          : 'Placeholder — รอตั้งค่า VITE_CLOUDFLARE_RELAY_URL',
+            ? 'ออนไลน์พร้อมรับ Relay ภายนอก'
+            : 'ปลายทางไม่ตอบสนอง — ใช้ IndexedDB ในเครื่องแทน'
+          : 'ยังไม่เชื่อมต่อ — รอตั้งค่า VITE_CLOUDFLARE_RELAY_URL / VITE_RELAY_NODES',
       },
       {
         id: 'supabase-edge',
-        label: 'Supabase Edge Relay (Free Tier)',
+        label: 'Supabase Edge Relay (External P2P)',
         kind: 'supabase',
         status: sbEndpoint
           ? sbInfo?.status === 'online'
@@ -1677,9 +1686,9 @@ class UniSocietyMeshHubController {
         lastCheckedAt: sbInfo?.lastCheckedAt ?? null,
         note: sbEndpoint
           ? sbInfo?.status === 'online'
-            ? 'ออนไลน์พร้อมรับ Race-to-First'
-            : 'ปลายทางไม่ตอบสนอง — ข้ามอัตโนมัติ'
-          : 'Placeholder — รอตั้งค่า VITE_SUPABASE_EDGE_URL',
+            ? 'ออนไลน์พร้อมรับ Relay ภายนอก'
+            : 'ปลายทางไม่ตอบสนอง — ใช้ IndexedDB ในเครื่องแทน'
+          : 'ยังไม่เชื่อมต่อ — รอตั้งค่า VITE_SUPABASE_EDGE_URL',
       },
     ];
 

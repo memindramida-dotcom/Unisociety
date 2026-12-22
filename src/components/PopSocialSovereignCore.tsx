@@ -819,7 +819,7 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
       saveRelayCycle(next);
       setCountdownText('24:00:00');
       void sendZeroPiiNodeHeartbeat({ force: true, reason: 'relay_stopped', relayCycleActive: false });
-      showNotice('หยุดรอบส่งต่อข้อมูลแล้ว และบันทึกคะแนนสะสมเข้ายอดรวมเรียบร้อยค่ะ');
+      showNotice('หยุดตัวนับรอบ 24 ชม. ในเครื่องแล้ว และบันทึกคะแนนสะสมเข้ายอดรวมเรียบร้อยค่ะ');
     } else {
       const existing = loadNodeMetrics(deviceId);
       saveNodeMetrics({ ...existing, role: storageProfile?.tier || existing.role });
@@ -833,7 +833,9 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
       setRelayCycle(next);
       saveRelayCycle(next);
       void sendZeroPiiNodeHeartbeat({ force: true, reason: 'relay_started', relayCycleActive: true });
-      showNotice('เปิดรอบส่งต่อข้อมูล 24 ชม. สำเร็จ! เครื่องของคุณกำลังช่วยเครือข่ายค่ะ');
+      showNotice(
+        'เริ่มตัวนับรอบ 24 ชม. ในเครื่อง (Local Timer & IndexedDB) แล้ว • ส่ง Firestore Heartbeat เฉพาะบัญชีที่ยืนยันอีเมลแล้ว • P2P Relay ภายนอกยังไม่เชื่อมต่อ'
+      );
     }
   };
 
@@ -1219,8 +1221,8 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
               />
               <span className="text-xs font-bold text-emerald-300">
                 {relayCycle.isActive
-                  ? `เปิดรอบ 24 ชม. (เหลือ ${countdownText})`
-                  : 'โหมดส่งต่อข้อมูล 24 ชม. ยังไม่ได้เปิด'}
+                  ? `ตัวนับรอบ 24 ชม. ในเครื่อง (เหลือ ${countdownText})`
+                  : 'ตัวนับรอบ 24 ชม. ในเครื่องยังไม่เปิด'}
               </span>
               <span
                 className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${
@@ -1235,9 +1237,15 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
               </span>
             </div>
             <p className="text-[11px] text-neutral-300">
-              คะแนนรอบนี้: <strong className="text-amber-300">{relayCycle.currentScore}</strong> • สะสม:{' '}
-              <strong className="text-emerald-300">{relayCycle.totalEarned}</strong> • ส่งต่อ:{' '}
+              คะแนนรอบนี้ (ในเครื่อง): <strong className="text-amber-300">{relayCycle.currentScore}</strong> • สะสม:{' '}
+              <strong className="text-emerald-300">{relayCycle.totalEarned}</strong> • คิวในเครื่อง:{' '}
               {relayCycle.relayedCount}
+            </p>
+            <p className="text-[10.5px] text-neutral-400 leading-relaxed">
+              Local Timer / IndexedDB Cache • Firestore Heartbeat: เฉพาะบัญชีที่ยืนยันอีเมลแล้ว • P2P Relay ภายนอก:{' '}
+              <span className={meshHub.fastestRelayUrl ? 'text-emerald-300 font-semibold' : 'text-amber-300 font-semibold'}>
+                {meshHub.fastestRelayUrl ? 'เชื่อมต่อแล้ว' : 'ยังไม่เชื่อมต่อ'}
+              </span>
             </p>
           </div>
           <button
@@ -1272,11 +1280,16 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
                   🔐 ข้อมูลเป็นของคุณ 100% · Zero-PII
                 </span>
                 <span className="text-[10px] px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-neutral-300">
-                  {meshHub.isDesktopRelayActive
-                    ? 'Desktop Relay Active'
-                    : meshHub.isDesktopRelayEligible
-                      ? 'Desktop Ready'
-                      : 'Mobile PWA Node'}
+                  {meshHub.fastestRelayUrl
+                    ? 'External Relay Connected'
+                    : meshHub.isDesktopRelayActive
+                      ? 'Local Desktop Cache Active'
+                      : meshHub.isDesktopRelayEligible
+                        ? 'Local Desktop Ready'
+                        : 'Local Mobile Cache'}
+                </span>
+                <span className="text-[10px] px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/35 text-amber-200">
+                  {meshHub.fastestRelayUrl ? 'P2P Relay: Connected' : 'P2P Relay: ยังไม่เชื่อมต่อ'}
                 </span>
                 {meshHub.serviceWorkerReady && (
                   <span className="text-[10px] px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/30 text-emerald-300">
@@ -1343,10 +1356,12 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
               onClick={() => {
                 if (meshHub.hubConsentGranted) {
                   revokeHubConsent();
-                  showNotice('ปิดโหมดร่วมเป็น Hub กระจายข้อมูลชั่วคราวแล้วค่ะ (ยังคงใช้โหมดออฟไลน์ในเครื่องได้)');
+                  showNotice('ปิดโหมด Hub แคช Zero-PII แล้วค่ะ (ยังคงใช้แคชออฟไลน์ในเครื่องได้)');
                 } else {
                   grantHubConsent();
-                  showNotice('เปิดใช้งานโหมดร่วมเป็น Hub กระจายข้อมูล Zero-PII เรียบร้อยแล้วค่ะ');
+                  showNotice(
+                    'เปิดโหมดแคชในเครื่อง (IndexedDB Zero-PII) แล้ว • P2P Relay ภายนอกยังไม่เชื่อมต่อจนกว่าจะตั้งค่า Relay URL'
+                  );
                 }
               }}
               className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer transition-colors ${
@@ -1370,7 +1385,7 @@ export const PopSocialSovereignCore: React.FC<PopSocialSovereignCoreProps> = ({
                 await refreshChunkStats();
                 await refreshNodeMonitor();
                 showNotice(
-                  `ซิงก์สถานะ Hub สำเร็จ (แคช Zero-PII ${res.shardsReady} ชุด, ส่งคิวขึ้น Firestore จริง ${flushedReal} รายการ)`
+                  `ซิงก์สถานะในเครื่องสำเร็จ (IndexedDB Zero-PII ${res.shardsReady} ชุด, คิว Firestore ที่ส่งได้ ${flushedReal} รายการ)`
                 );
               }}
               className="px-3 py-1.5 rounded-xl text-[11px] font-semibold bg-neutral-800 hover:bg-neutral-700 border border-white/15 text-neutral-200 cursor-pointer transition-colors"
