@@ -493,22 +493,159 @@ async function startServer() {
   const YT_CACHE_MAX_SIZE = 300;
   const YT_VIDEO_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
 
+  const extractDirectYouTubeIdServer = (raw: string): string | null => {
+    const trimmed = raw.trim().replace(/[.,!?;:)\]]+$/, '');
+    if (!trimmed) return null;
+    if (YT_VIDEO_ID_RE.test(trimmed)) return trimmed;
+    try {
+      const normalized = trimmed.startsWith('//')
+        ? `https:${trimmed}`
+        : /^(?:www\.|m\.|music\.)?(?:youtube\.com|youtube-nocookie\.com|youtu\.be)(?:\/|\?|$)/i.test(
+              trimmed
+            )
+          ? `https://${trimmed}`
+          : trimmed;
+      const parsed = new URL(normalized);
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === 'youtu.be' ||
+        host === 'youtube.com' ||
+        host === 'www.youtube.com' ||
+        host === 'm.youtube.com' ||
+        host === 'music.youtube.com' ||
+        host === 'youtube-nocookie.com' ||
+        host === 'www.youtube-nocookie.com'
+      ) {
+        if (host === 'youtu.be') {
+          const seg = parsed.pathname.split('/').filter(Boolean)[0];
+          return seg && YT_VIDEO_ID_RE.test(seg) ? seg : null;
+        }
+        const vParam = parsed.searchParams.get('v');
+        if (vParam && YT_VIDEO_ID_RE.test(vParam)) return vParam;
+        const parts = parsed.pathname.split('/').filter(Boolean);
+        if (
+          parts.length >= 2 &&
+          (parts[0] === 'embed' ||
+            parts[0] === 'shorts' ||
+            parts[0] === 'live' ||
+            parts[0] === 'v' ||
+            parts[0] === 'e') &&
+          YT_VIDEO_ID_RE.test(parts[1])
+        ) {
+          return parts[1];
+        }
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  };
+
+  const verifyYouTubeOembedServer = async (candidateId: string) => {
+    const oembedController = new AbortController();
+    const oembedTimer = setTimeout(() => oembedController.abort(), 3500);
+    try {
+      const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(
+        `https://www.youtube.com/watch?v=${candidateId}`
+      )}&format=json`;
+      const oembedResp = await fetch(oembedUrl, {
+        method: 'GET',
+        signal: oembedController.signal,
+        headers: {
+          Accept: 'application/json',
+        },
+      });
+      if (!oembedResp.ok) return null;
+      const meta = (await oembedResp.json()) as {
+        title?: unknown;
+        author_name?: unknown;
+        thumbnail_url?: unknown;
+      };
+      return {
+        videoId: candidateId,
+        title: typeof meta.title === 'string' ? sanitizeText(meta.title, 180) : undefined,
+        authorName:
+          typeof meta.author_name === 'string'
+            ? sanitizeText(meta.author_name, 100)
+            : undefined,
+        thumbnailUrl:
+          typeof meta.thumbnail_url === 'string' &&
+          /^https:\/\/i\.ytimg\.com\//i.test(meta.thumbnail_url)
+            ? meta.thumbnail_url
+            : `https://i.ytimg.com/vi/${candidateId}/hqdefault.jpg`,
+        embeddable: true,
+      };
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(oembedTimer);
+    }
+  };
+
+  const searchYouTubeCandidateIdsServer = async (
+    queryText: string,
+    excludeSet: Set<string>,
+    maxCandidates = 8
+  ): Promise<string[]> => {
+    const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(queryText)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    let html = '';
+    try {
+      const searchResp = await fetch(searchUrl, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          'Accept-Language': 'th,en-US;q=0.9,en;q=0.8',
+        },
+      });
+      if (searchResp.ok) {
+        html = await readResponseTextCapped(searchResp, 2_500_000);
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const candidateIds: string[] = [];
+    const seen = new Set<string>(excludeSet);
+    const rendererRe = /"videoRenderer":\{"videoId":"([a-zA-Z0-9_-]{11})"/g;
+    let match: RegExpExecArray | null;
+    while ((match = rendererRe.exec(html)) !== null && candidateIds.length < maxCandidates) {
+      const id = match[1];
+      if (YT_VIDEO_ID_RE.test(id) && !seen.has(id)) {
+        seen.add(id);
+        candidateIds.push(id);
+      }
+    }
+    return candidateIds;
+  };
+
   app.get('/api/youtube-resolve', async (req, res) => {
     const rawQuery = typeof req.query.q === 'string' ? req.query.q : '';
     const cleanedQuery = rawQuery
       .replace(/[\u0000-\u001F\u007F]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim()
-      .slice(0, 160);
+      .slice(0, 200);
 
     if (!cleanedQuery) {
       res.status(400).json({ error: 'Query parameter q is required', videoId: null, embeddable: false });
       return;
     }
 
-    const cacheKey = cleanedQuery.toLowerCase();
+    const rawExclude = typeof req.query.exclude === 'string' ? req.query.exclude : '';
+    const excludeIds = rawExclude
+      .split(',')
+      .map((id) => id.trim())
+      .filter((id) => YT_VIDEO_ID_RE.test(id));
+    const excludeSet = new Set<string>(excludeIds);
+    const preferAlt = req.query.alt === '1' || req.query.alt === 'true';
+
+    const cacheKey = `${cleanedQuery.toLowerCase()}::${preferAlt ? 'alt' : 'std'}::${excludeIds.sort().join(',')}`;
     const cached = ytResolveCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
+    if (cached && cached.expiresAt > Date.now() && cached.result.videoId) {
       res.json(cached.result);
       return;
     }
@@ -520,6 +657,7 @@ async function startServer() {
       thumbnailUrl?: string;
       embeddable: boolean;
     }) => {
+      if (!result.videoId || !result.embeddable) return;
       if (ytResolveCache.size >= YT_CACHE_MAX_SIZE) {
         const oldestKey = ytResolveCache.keys().next().value;
         if (oldestKey) ytResolveCache.delete(oldestKey);
@@ -528,89 +666,44 @@ async function startServer() {
     };
 
     try {
-      const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(cleanedQuery)}`;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-      let html = '';
-      try {
-        const searchResp = await fetch(searchUrl, {
-          method: 'GET',
-          signal: controller.signal,
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-            'Accept-Language': 'th,en-US;q=0.9,en;q=0.8',
-          },
+      // 1. Direct YouTube URL or 11-char videoId lookup
+      const directId = extractDirectYouTubeIdServer(cleanedQuery);
+      if (directId && !excludeSet.has(directId)) {
+        const verifiedDirect = await verifyYouTubeOembedServer(directId);
+        if (verifiedDirect) {
+          storeCache(verifiedDirect);
+          res.json(verifiedDirect);
+          return;
+        }
+        // Even if oEmbed is temporarily slow/limited, preserve direct user-provided videoId
+        res.json({
+          videoId: directId,
+          thumbnailUrl: `https://i.ytimg.com/vi/${directId}/hqdefault.jpg`,
+          embeddable: true,
         });
-        if (searchResp.ok) {
-          html = await readResponseTextCapped(searchResp, 2_500_000);
-        }
-      } finally {
-        clearTimeout(timer);
+        return;
       }
 
-      // Extract unique videoRenderer videoIds in search relevance order
-      const candidateIds: string[] = [];
-      const seen = new Set<string>();
-      const rendererRe = /"videoRenderer":\{"videoId":"([a-zA-Z0-9_-]{11})"/g;
-      let match: RegExpExecArray | null;
-      while ((match = rendererRe.exec(html)) !== null && candidateIds.length < 5) {
-        const id = match[1];
-        if (YT_VIDEO_ID_RE.test(id) && !seen.has(id)) {
-          seen.add(id);
-          candidateIds.push(id);
-        }
-      }
+      // 2. Search YouTube & verify embeddable candidates via official oEmbed (with audio/lyrics fallback)
+      const searchQueries = preferAlt
+        ? [`${cleanedQuery} lyrics`, `${cleanedQuery} audio`, cleanedQuery]
+        : [cleanedQuery, `${cleanedQuery} audio`, `${cleanedQuery} lyrics`];
 
-      // Verify embeddability via YouTube's official oEmbed endpoint (returns 200 only for embeddable videos)
-      for (const candidateId of candidateIds.slice(0, 3)) {
-        const oembedController = new AbortController();
-        const oembedTimer = setTimeout(() => oembedController.abort(), 3500);
-        try {
-          const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(
-            `https://www.youtube.com/watch?v=${candidateId}`
-          )}&format=json`;
-          const oembedResp = await fetch(oembedUrl, {
-            method: 'GET',
-            signal: oembedController.signal,
-            headers: {
-              Accept: 'application/json',
-            },
-          });
-          if (oembedResp.ok) {
-            const meta = (await oembedResp.json()) as {
-              title?: unknown;
-              author_name?: unknown;
-              thumbnail_url?: unknown;
-            };
-            const result = {
-              videoId: candidateId,
-              title: typeof meta.title === 'string' ? sanitizeText(meta.title, 180) : undefined,
-              authorName:
-                typeof meta.author_name === 'string'
-                  ? sanitizeText(meta.author_name, 100)
-                  : undefined,
-              thumbnailUrl:
-                typeof meta.thumbnail_url === 'string' &&
-                /^https:\/\/i\.ytimg\.com\//i.test(meta.thumbnail_url)
-                  ? meta.thumbnail_url
-                  : `https://i.ytimg.com/vi/${candidateId}/hqdefault.jpg`,
-              embeddable: true,
-            };
-            storeCache(result);
-            res.json(result);
+      const checkedIds = new Set<string>(excludeSet);
+      for (const queryVariant of searchQueries) {
+        const candidates = await searchYouTubeCandidateIdsServer(queryVariant, checkedIds, 8);
+        for (const candidateId of candidates) {
+          checkedIds.add(candidateId);
+          const verified = await verifyYouTubeOembedServer(candidateId);
+          if (verified) {
+            storeCache(verified);
+            res.json(verified);
             return;
           }
-        } catch {
-          // Try next candidate
-        } finally {
-          clearTimeout(oembedTimer);
         }
       }
 
-      const fallback = { videoId: null, embeddable: false };
-      storeCache(fallback);
-      res.json(fallback);
+      res.json({ videoId: null, embeddable: false });
     } catch {
       res.json({ videoId: null, embeddable: false });
     }
@@ -645,6 +738,184 @@ async function startServer() {
     }
     return { ai: sharedAiClient, ttsAi: sharedTtsAiClient };
   };
+
+  // Bounded LRU cache for lightweight multi-language MP3 TTS fallback (Pi Browser / Mobile WebView)
+  const universalMp3TtsCache = new Map<string, { expiresAt: number; mp3: Buffer }>();
+  const UNIVERSAL_MP3_TTS_CACHE_MAX = 120;
+  const UNIVERSAL_MP3_TTS_CACHE_TTL_MS = 60 * 60 * 1000;
+  const UNIVERSAL_MP3_MAX_BYTES = 512 * 1024;
+  const TTS_LANG_RE = /^[a-zA-Z]{2,3}(?:[-_][a-zA-Z0-9]{2,8})?$/;
+
+  const normalizeGoogleTtsLang = (rawLang: string): string => {
+    const cleaned = rawLang.trim().replace(/_/g, '-');
+    if (!cleaned || !TTS_LANG_RE.test(cleaned)) return 'en';
+    const lower = cleaned.toLowerCase();
+    if (lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-hant') return 'zh-TW';
+    if (lower === 'zh' || lower.startsWith('zh-')) return 'zh-CN';
+    if (lower === 'pt-br') return 'pt-BR';
+    if (lower === 'pt-pt') return 'pt-PT';
+    if (lower === 'fil' || lower.startsWith('fil-')) return 'tl';
+    const prefix = lower.split('-')[0];
+    return prefix || 'en';
+  };
+
+  const splitTtsChunksServer = (text: string, maxLen = 175): string[] => {
+    const trimmed = text.trim();
+    if (!trimmed) return [];
+    if (trimmed.length <= maxLen) return [trimmed];
+    const chunks: string[] = [];
+    let remaining = trimmed;
+    while (remaining.length > 0 && chunks.length < 4) {
+      if (remaining.length <= maxLen) {
+        chunks.push(remaining);
+        break;
+      }
+      const slice = remaining.slice(0, maxLen);
+      const breakIdx = Math.max(
+        slice.lastIndexOf(' '),
+        slice.lastIndexOf('।'),
+        slice.lastIndexOf('。'),
+        slice.lastIndexOf('!'),
+        slice.lastIndexOf('?'),
+        slice.lastIndexOf(','),
+        slice.lastIndexOf('，')
+      );
+      const cutAt = breakIdx > Math.floor(maxLen * 0.45) ? breakIdx + 1 : maxLen;
+      chunks.push(remaining.slice(0, cutAt).trim());
+      remaining = remaining.slice(cutAt).trim();
+    }
+    return chunks.filter(Boolean);
+  };
+
+  const fetchSingleMp3TtsChunk = async (chunkText: string, tl: string): Promise<Buffer | null> => {
+    const hosts = [
+      'https://translate.google.com/translate_tts',
+      'https://translate.googleapis.com/translate_tts',
+    ];
+    let lastErrorDetail = 'no response';
+    for (const baseHost of hosts) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      try {
+        const url = `${baseHost}?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(chunkText)}`;
+        const resp = await fetch(url, {
+          method: 'GET',
+          signal: controller.signal,
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            Accept: 'audio/mpeg, audio/*;q=0.9',
+            Referer: 'https://translate.google.com/',
+          },
+        });
+        if (resp.status !== 200) {
+          lastErrorDetail = `${baseHost} returned HTTP ${resp.status}`;
+          continue;
+        }
+        const arrayBuf = await resp.arrayBuffer();
+        if (arrayBuf.byteLength === 0) {
+          lastErrorDetail = `${baseHost} returned 0 audio bytes`;
+          continue;
+        }
+        if (arrayBuf.byteLength > UNIVERSAL_MP3_MAX_BYTES) {
+          lastErrorDetail = `${baseHost} exceeded byte cap (${arrayBuf.byteLength} bytes)`;
+          continue;
+        }
+        return Buffer.from(arrayBuf);
+      } catch (err) {
+        lastErrorDetail = `${baseHost} error: ${err instanceof Error ? err.message : String(err)}`;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    console.error(`[TTS /api/tts] Upstream failed for lang="${tl}" (${chunkText.length} chars): ${lastErrorDetail}`);
+    return null;
+  };
+
+  app.options('/api/tts', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range');
+    res.status(204).end();
+  });
+
+  app.get('/api/tts', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    const rawText = typeof req.query.text === 'string' ? req.query.text : '';
+    const cleanedText = rawText
+      .replace(/[\u0000-\u001F\u007F]/g, ' ')
+      .replace(/[*_`#>]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 600);
+
+    if (!cleanedText) {
+      res.status(400).json({ error: 'Query parameter text is required' });
+      return;
+    }
+
+    const acceptLangHeader =
+      typeof req.headers['accept-language'] === 'string'
+        ? req.headers['accept-language'].split(',')[0]?.split(';')[0]?.trim() || ''
+        : '';
+    const rawLang =
+      typeof req.query.lang === 'string' && req.query.lang.trim()
+        ? req.query.lang.trim()
+        : acceptLangHeader || 'en';
+    const tl = normalizeGoogleTtsLang(rawLang);
+    const cacheKey = `${tl}::${cleanedText}`;
+
+    const cached = universalMp3TtsCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Content-Length', String(cached.mp3.length));
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.status(200).send(cached.mp3);
+      return;
+    }
+
+    try {
+      const chunks = splitTtsChunksServer(cleanedText, 175);
+      const buffers: Buffer[] = [];
+      let totalBytes = 0;
+
+      for (const chunk of chunks) {
+        const part = await fetchSingleMp3TtsChunk(chunk, tl);
+        if (!part) continue;
+        if (totalBytes + part.length > UNIVERSAL_MP3_MAX_BYTES) break;
+        buffers.push(part);
+        totalBytes += part.length;
+      }
+
+      if (buffers.length === 0) {
+        console.error(`[TTS /api/tts] No audio bytes produced for lang="${tl}"`);
+        res.status(502).json({ error: 'TTS audio upstream temporarily unavailable' });
+        return;
+      }
+
+      const combined = buffers.length === 1 ? buffers[0] : Buffer.concat(buffers);
+      if (universalMp3TtsCache.size >= UNIVERSAL_MP3_TTS_CACHE_MAX) {
+        const oldestKey = universalMp3TtsCache.keys().next().value;
+        if (oldestKey) universalMp3TtsCache.delete(oldestKey);
+      }
+      universalMp3TtsCache.set(cacheKey, {
+        expiresAt: Date.now() + UNIVERSAL_MP3_TTS_CACHE_TTL_MS,
+        mp3: combined,
+      });
+
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Content-Length', String(combined.length));
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.status(200).send(combined);
+    } catch (err) {
+      console.error('[TTS /api/tts] Unexpected server error:', err instanceof Error ? err.message : err);
+      res.status(502).json({ error: 'Failed to generate TTS audio' });
+    }
+  });
 
   // Bounded server-side in-memory WAV cache for Pink Tikky's custom voice (fast replies & quota protection)
   const pinkTikkyTtsCache = new Map<string, { expiresAt: number; wav: Buffer }>();
