@@ -16,6 +16,10 @@ import {
   type DeviceApprovalIncomingPayload,
   type DeviceApprovalPublicSnapshot,
 } from './server/mobileVerifyRoutes.ts';
+import {
+  getPinkTikkyProviderStatusSummary,
+  routePinkTikkyBrainQuery,
+} from './server/pinkTikkyRouter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1766,85 +1770,14 @@ async function startServer() {
     }
   });
 
-  // Bounded server-side Tier 2 cache + short 10s HTTP 429 cooldown for Pink Tikky Brain
-  const BRAIN_CACHE_TTL_MS = 30 * 60 * 1000;
-  const BRAIN_CACHE_MAX_SIZE = 120;
-  const BRAIN_QUOTA_COOLDOWN_MS = 10_000;
-  const brainResponseCache = new Map<
-    string,
-    {
-      expiresAt: number;
-      reply: string;
-      model: string;
-      groundingChunks: Array<{ web?: { uri: string; title?: string } }>;
-      groundingSources: Array<{ title: string; url: string }>;
-      searchGrounded: boolean;
-    }
-  >();
-  let brainQuotaCooldownUntil = 0;
+  // Optional read-only provider availability status (zero secrets exposed)
+  app.get('/api/pink-tikky-providers', (_req, res) => {
+    res.json({
+      providers: getPinkTikkyProviderStatusSummary(),
+    });
+  });
 
-  const isTimeSensitiveBrainQuery = (msg: string): boolean =>
-    /(กี่โมง|เวลาเท่าไหร่|เวลานี้|ตอนนี้กี่โมง|วันนี้วันอะไร|ข่าวล่าสุด|ข่าววันนี้|ราคาวันนี้|อากาศวันนี้|ฝนตกไหม|what time|current time|today'?s|latest news|live price|right now|weather|ตอบใหม่|ลองตอบอีก|try again)/i.test(
-      msg
-    );
-
-  const normalizeBrainCacheKey = (msg: string, screenCtx: string): string => {
-    const cleanMsg = msg
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 240);
-    const activeScreenMatch = screenCtx.match(/-\s*Active Screen:\s*([^\n]+)/i);
-    const screenTag = (activeScreenMatch?.[1] || 'global').toLowerCase().trim().slice(0, 60);
-    return `${screenTag}::${cleanMsg}`;
-  };
-
-  const queryServerOllamaFallback = async (
-    systemPrompt: string,
-    userMessage: string,
-    history: Array<{ role: 'user' | 'model'; content: string }>
-  ): Promise<{ reply: string; model: string } | null> => {
-    const rawUrl = (process.env.LOCAL_AI_URL || process.env.VITE_LOCAL_AI_URL || '').trim();
-    if (!rawUrl) return null;
-
-    const baseUrl = rawUrl.replace(/\/+$/, '');
-    const model = (process.env.LOCAL_AI_MODEL || process.env.VITE_LOCAL_AI_MODEL || 'qwen2.5').trim() || 'qwen2.5';
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10_000);
-
-    try {
-      const messages = [
-        { role: 'system', content: systemPrompt },
-        ...history.slice(-10).map((item) => ({
-          role: item.role === 'model' ? 'assistant' : 'user',
-          content: item.content,
-        })),
-        { role: 'user', content: userMessage },
-      ];
-
-      const resp = await fetch(`${baseUrl}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({ model, stream: false, messages }),
-      });
-
-      if (!resp.ok) return null;
-      const data = (await resp.json()) as {
-        message?: { content?: string };
-        response?: string;
-      };
-      const text = (data?.message?.content || data?.response || '').trim();
-      return text ? { reply: text, model: `ollama:${model}` } : null;
-    } catch {
-      return null;
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  // Pink Tikky Genius Polymath Brain — Server-Side Interactions API + Google Search Grounding + Multi-Turn Memory + Tier 2 Cache + 60s 429 Cooldown
+  // Pink Tikky Zero-Cost Multi-Provider Brain (Modular: Custom Self-Hosted / Flash-first Gemini / Cloudflare / Groq / OpenRouter / Ollama)
   app.post('/api/pink-tikky-brain', async (req, res) => {
     const body = req.body as {
       systemPrompt?: string;
@@ -1867,7 +1800,6 @@ async function startServer() {
       return;
     }
 
-    // Preserve up to 20 messages (10 full user/assistant multi-turn rounds) cleanly
     const normalizedHistory = Array.isArray(body.history)
       ? body.history
           .slice(-20)
@@ -1878,307 +1810,50 @@ async function startServer() {
           .filter((item) => item.content.length > 0)
       : [];
 
-    // Tier 2 server-side cache check for repeated non-time-sensitive questions
-    const cacheAllowed = !isTimeSensitiveBrainQuery(userMessage);
-    const cacheKey = cacheAllowed ? normalizeBrainCacheKey(userMessage, screenContext) : '';
-    if (cacheAllowed && cacheKey) {
-      const cached = brainResponseCache.get(cacheKey);
-      if (cached && cached.expiresAt > Date.now()) {
-        res.json({
-          reply: cached.reply,
-          model: cached.model,
-          groundingChunks: cached.groundingChunks,
-          groundingSources: cached.groundingSources,
-          searchGrounded: cached.searchGrounded,
-          cached: true,
-        });
-        return;
+    const result = await routePinkTikkyBrainQuery(
+      {
+        systemPrompt,
+        userMessage,
+        screenContext,
+        history: normalizedHistory,
+        enableGoogleSearch,
+      },
+      () => {
+        const apiKey = process.env.GEMINI_API_KEY?.trim();
+        return apiKey ? getGeminiClients(apiKey).ai : null;
       }
-      if (cached) brainResponseCache.delete(cacheKey);
+    );
+
+    if (result.ok) {
+      res.json({
+        reply: result.reply,
+        provider: result.provider,
+        model: result.model,
+        groundingChunks: result.groundingChunks,
+        groundingSources: result.groundingSources,
+        searchGrounded: result.searchGrounded,
+        ...(result.cached ? { cached: true } : {}),
+        ...(result.deduped ? { deduped: true } : {}),
+        ...(result.localAiUsed ? { localAiUsed: true } : {}),
+      });
+      return;
     }
 
-    const storeBrainCache = (entry: {
-      reply: string;
-      model: string;
-      groundingChunks: Array<{ web?: { uri: string; title?: string } }>;
-      groundingSources: Array<{ title: string; url: string }>;
-      searchGrounded: boolean;
-    }) => {
-      if (!cacheAllowed || !cacheKey || !entry.reply) return;
-      if (brainResponseCache.size >= BRAIN_CACHE_MAX_SIZE) {
-        const oldestKey = brainResponseCache.keys().next().value;
-        if (oldestKey) brainResponseCache.delete(oldestKey);
-      }
-      brainResponseCache.set(cacheKey, {
-        ...entry,
-        expiresAt: Date.now() + BRAIN_CACHE_TTL_MS,
-      });
-    };
-
-    const respondQuotaCooldown = async (remainingMs: number) => {
-      const ollamaFallback = await queryServerOllamaFallback(systemPrompt, userMessage, normalizedHistory);
-      if (ollamaFallback) {
-        const payload = {
-          reply: ollamaFallback.reply,
-          model: ollamaFallback.model,
-          groundingChunks: [],
-          groundingSources: [],
-          searchGrounded: false,
-          localAiUsed: true,
-        };
-        storeBrainCache(payload);
-        res.json(payload);
-        return;
-      }
-      // Return HTTP 200 with structured quotaLimited payload so browsers do not log red 429 console errors
-      const safeRemainingMs = Math.max(1000, Math.min(BRAIN_QUOTA_COOLDOWN_MS, remainingMs));
+    if (result.quotaLimited) {
       res.status(200).json({
         reply: '',
         quotaLimited: true,
         status: 429,
-        cooldownRemainingMs: safeRemainingMs,
-        retryAfterSec: Math.ceil(safeRemainingMs / 1000),
+        cooldownRemainingMs: result.cooldownRemainingMs ?? 15_000,
+        retryAfterSec: result.retryAfterSec ?? 15,
       });
-    };
-
-    // Tier 3 Cooldown Guard: if in 60s HTTP 429 cooldown, short-circuit instantly (0 external Gemini calls)
-    const nowMs = Date.now();
-    if (nowMs < brainQuotaCooldownUntil) {
-      await respondQuotaCooldown(brainQuotaCooldownUntil - nowMs);
-      return;
-    }
-
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
-    if (!apiKey) {
-      const ollamaFallback = await queryServerOllamaFallback(systemPrompt, userMessage, normalizedHistory);
-      if (ollamaFallback) {
-        res.json({
-          reply: ollamaFallback.reply,
-          model: ollamaFallback.model,
-          groundingChunks: [],
-          groundingSources: [],
-          searchGrounded: false,
-          localAiUsed: true,
-        });
-        return;
-      }
-      res.status(200).json({
-        reply: '',
-        unavailable: true,
-        code: 'MISSING_API_KEY',
-      });
-      return;
-    }
-
-    const historyTranscript = normalizedHistory
-      .map((item) => `${item.role === 'model' ? 'Pink Tikky' : 'User'}: ${item.content}`)
-      .join('\n');
-
-    const composedPrompt = [
-      historyTranscript ? `=== MULTI-TURN CONVERSATION MEMORY (MOST RECENT TURNS) ===\n${historyTranscript}` : '',
-      `=== CURRENT USER MESSAGE ===\n${userMessage}`,
-    ]
-      .filter(Boolean)
-      .join('\n\n');
-
-    const { ai } = getGeminiClients(apiKey);
-
-    interface GroundingChunkItem {
-      web?: { uri: string; title?: string };
-    }
-    interface GroundingSourceItem {
-      title: string;
-      url: string;
-    }
-
-    const extractInteractionSources = (interaction: unknown): {
-      groundingChunks: GroundingChunkItem[];
-      groundingSources: GroundingSourceItem[];
-    } => {
-      const seen = new Set<string>();
-      const groundingChunks: GroundingChunkItem[] = [];
-      const groundingSources: GroundingSourceItem[] = [];
-      const steps = (interaction as { steps?: Array<Record<string, unknown>> })?.steps;
-      if (!Array.isArray(steps)) return { groundingChunks, groundingSources };
-
-      const pushUrl = (url: string, title?: string) => {
-        const cleanUrl = (url || '').trim();
-        if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl) || seen.has(cleanUrl)) return;
-        seen.add(cleanUrl);
-        const cleanTitle = (title || cleanUrl).trim();
-        groundingChunks.push({ web: { uri: cleanUrl, title: cleanTitle } });
-        groundingSources.push({ title: cleanTitle, url: cleanUrl });
-      };
-
-      for (const step of steps) {
-        if (step?.type === 'model_output' && Array.isArray(step.content)) {
-          for (const block of step.content as Array<Record<string, unknown>>) {
-            if (block?.type === 'text' && Array.isArray(block.annotations)) {
-              for (const ann of block.annotations as Array<Record<string, unknown>>) {
-                if (ann?.type === 'url_citation' && typeof ann.url === 'string') {
-                  pushUrl(ann.url, typeof ann.title === 'string' ? ann.title : undefined);
-                }
-              }
-            }
-          }
-        } else if (step?.type === 'google_search_result' && Array.isArray(step.result)) {
-          for (const item of step.result as Array<Record<string, unknown>>) {
-            if (typeof item?.url === 'string') {
-              pushUrl(item.url, typeof item.title === 'string' ? item.title : undefined);
-            }
-          }
-        }
-      }
-
-      return { groundingChunks, groundingSources };
-    };
-
-    // Primary path: Modern Interactions API (`ai.interactions.create`) starting with fast high-quota `gemini-helium`
-    const interactionCandidates: Array<{
-      model: string;
-      thinkingLevel: 'low' | 'minimal';
-      useSearch: boolean;
-    }> = enableGoogleSearch
-      ? [
-          { model: 'gemini-helium', thinkingLevel: 'minimal', useSearch: true },
-          { model: 'gemini-helium', thinkingLevel: 'minimal', useSearch: false },
-          { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', useSearch: false },
-          { model: 'gemini-4-hydrogen', thinkingLevel: 'low', useSearch: false },
-        ]
-      : [
-          { model: 'gemini-helium', thinkingLevel: 'minimal', useSearch: false },
-          { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', useSearch: false },
-          { model: 'gemini-4-hydrogen', thinkingLevel: 'low', useSearch: false },
-        ];
-
-    let lastErr: unknown = null;
-    let rateLimitCount = 0;
-
-    for (const candidate of interactionCandidates) {
-      try {
-        const interaction = await ai.interactions.create({
-          model: candidate.model,
-          input: composedPrompt,
-          system_instruction: systemPrompt,
-          generation_config: {
-            thinking_level: candidate.thinkingLevel,
-          },
-          ...(candidate.useSearch ? { tools: [{ type: 'google_search' as const }] } : {}),
-          store: false,
-        });
-
-        const replyText = (interaction.output_text ?? '').trim();
-        if (replyText) {
-          brainQuotaCooldownUntil = 0;
-          const { groundingChunks, groundingSources } = extractInteractionSources(interaction);
-          const payload = {
-            reply: replyText,
-            model: candidate.model,
-            groundingChunks,
-            groundingSources,
-            searchGrounded: groundingSources.length > 0,
-          };
-          storeBrainCache(payload);
-          res.json(payload);
-          return;
-        }
-      } catch (err: unknown) {
-        lastErr = err;
-        const msg = err instanceof Error ? err.message : String(err ?? '');
-        // Continue trying remaining fallback models instead of immediately locking out for 60s
-        if (/429|resource_exhausted/i.test(msg)) {
-          rateLimitCount += 1;
-        }
-      }
-    }
-
-    if (rateLimitCount === interactionCandidates.length) {
-      brainQuotaCooldownUntil = Date.now() + BRAIN_QUOTA_COOLDOWN_MS;
-      await respondQuotaCooldown(BRAIN_QUOTA_COOLDOWN_MS);
-      return;
-    }
-
-    // Secondary failover: Multi-turn generateContent with googleSearch tool (only if NOT rate-limited)
-    try {
-      const contents = [
-        ...normalizedHistory.map((item) => ({
-          role: item.role,
-          parts: [{ text: item.content }],
-        })),
-        {
-          role: 'user' as const,
-          parts: [{ text: userMessage }],
-        },
-      ];
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents,
-        config: {
-          systemInstruction: systemPrompt,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          ...(enableGoogleSearch ? { tools: [{ googleSearch: {} }] } : {}),
-        },
-      });
-
-      const replyText = (response.text ?? '').trim();
-      if (replyText) {
-        const rawChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
-        const seen = new Set<string>();
-        const groundingChunks: GroundingChunkItem[] = [];
-        const groundingSources: GroundingSourceItem[] = [];
-        for (const chunk of rawChunks) {
-          const uri = chunk?.web?.uri?.trim();
-          if (!uri || !/^https?:\/\//i.test(uri) || seen.has(uri)) continue;
-          seen.add(uri);
-          const title = (chunk?.web?.title || uri).trim();
-          groundingChunks.push({ web: { uri, title } });
-          groundingSources.push({ title, url: uri });
-        }
-
-        const payload = {
-          reply: replyText,
-          model: 'gemini-4-hydrogen',
-          groundingChunks,
-          groundingSources,
-          searchGrounded: groundingSources.length > 0,
-        };
-        storeBrainCache(payload);
-        res.json(payload);
-        return;
-      }
-    } catch (err: unknown) {
-      lastErr = err;
-    }
-
-    const errMsg = lastErr instanceof Error ? lastErr.message : String(lastErr ?? '');
-    if (/429|resource_exhausted/i.test(errMsg)) {
-      brainQuotaCooldownUntil = Date.now() + BRAIN_QUOTA_COOLDOWN_MS;
-      await respondQuotaCooldown(BRAIN_QUOTA_COOLDOWN_MS);
-      return;
-    }
-
-    const ollamaFallback = await queryServerOllamaFallback(systemPrompt, userMessage, normalizedHistory);
-    if (ollamaFallback) {
-      const payload = {
-        reply: ollamaFallback.reply,
-        model: ollamaFallback.model,
-        groundingChunks: [],
-        groundingSources: [],
-        searchGrounded: false,
-        localAiUsed: true,
-      };
-      storeBrainCache(payload);
-      res.json(payload);
       return;
     }
 
     res.status(200).json({
       reply: '',
       unavailable: true,
-      error: /api_key_invalid|permission_denied|403/i.test(errMsg)
-        ? 'Invalid or unauthorized Gemini API key.'
-        : 'Unable to reach online AI brain temporarily',
+      code: result.reasonCode,
     });
   });
 

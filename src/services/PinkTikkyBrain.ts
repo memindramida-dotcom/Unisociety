@@ -340,7 +340,7 @@ function isTimeSensitiveQuestion(text: string): boolean {
  * on everyday UniSociety app questions and friendly conversation.
  */
 function shouldUseGoogleSearchForQuery(text: string): boolean {
-  return /(ข่าว|ราคา|ทองคำ|หุ้น|บิทคอยน์|bitcoin|pi\s*coin|pi\s*network|อากาศ|ฝนตก|พยากรณ์|ผลบอล|กีฬา|วันนี้|ล่าสุด|2025|2026|กฎหมาย|มาตรา|พ\.ร\.บ|news|price|weather|latest|today|who is|what happened|search|ค้นหา|หาข้อมูล|อัปเดตโลก)/i.test(
+  return /(ข่าว|ราคา|ทองคำ|หุ้น|บิทคอยน์|bitcoin|pi\s*coin|pi\s*network|อากาศ|ฝนตก|พยากรณ์|ผลบอล|กีฬา|วันนี้|ล่าสุด|2025|2026|กฎหมาย|มาตรา|พ\.ร\.บ|กูเกิล|กลูเกิ้ล|กูเกิ้ล|google|สมัคร|ค้นหา|หาข้อมูล|เช็กข้อมูล|ตรวจสอบข้อมูล|อัปเดตโลก|news|price|weather|latest|today|who is|what happened|search|sign\s*up|register|how\s+to\s+join)/i.test(
     text
   );
 }
@@ -447,29 +447,37 @@ export function getCurrentScreenContext(): string {
       }
     }
 
-    const joinedHints = `${docTitle} ${visibleHeadings.join(' ')} ${visibleActions.join(' ')}`.toLowerCase();
+    const headingHints = visibleHeadings.join(' ').toLowerCase();
+    const joinedHints = `${docTitle} ${headingHints} ${visibleActions.join(' ')}`.toLowerCase();
+    const hasHeading = (pattern: RegExp) => pattern.test(headingHints);
     let inferredScreen = 'UniSociety Main Screen';
-    if (/(กฎบัตร|legal\s*&?\s*trust|นโยบายความเป็นส่วนตัว|privacy\s*policy|terms\s*of\s*service)/i.test(joinedHints)) {
+    if (/(กฎบัตร|legal\s*&?\s*trust|นโยบายความเป็นส่วนตัว|privacy\s*policy|terms\s*of\s*service)/i.test(headingHints) || /(legal\s*&?\s*trust|กฎบัตรความเชื่อมั่น)/i.test(docTitle)) {
       inferredScreen = 'UniSociety Legal & Trust Charter (Privacy, PDPA/GDPR, Terms, Zero-Custody Consent)';
-    } else if (/(modern\s*trade|ตลาดซื้อขาย|marketplace)/i.test(joinedHints) && !/(4\s*pillars|เสาหลัก)/i.test(joinedHints)) {
-      inferredScreen = 'Pi Modern Trade Hub (Global Ethical Commerce & Marketplace)';
-    } else if (/(pilogis|logistic\s*hub|ขนส่ง|โลจิสติกส์)/i.test(joinedHints) && visibleHeadings.some((h) => /logis|ขนส่ง/i.test(h))) {
-      inferredScreen = 'Logistic Hub / PiLogis (Smart Shipping & Logistics)';
-    } else if (/(pro\s*&\s*asset|สินทรัพย์ดิจิทัล|zero-custody\s*wallet)/i.test(joinedHints) && visibleHeadings.some((h) => /asset|สินทรัพย์|pro/i.test(h))) {
-      inferredScreen = 'Pro & Asset Services (Zero-Custody Digital Assets & Professional Tools)';
-    } else if (/(pop\s*studio|สตูดิโอ)/i.test(joinedHints) && visibleHeadings.some((h) => /studio|สตูดิโอ/i.test(h))) {
-      inferredScreen = 'Pop Studio (Creator Production & Video/Content Studio)';
-    } else if (/(ข่าวคุณภาพ|quality\s*news|popsocial\s*news)/i.test(joinedHints) && visibleHeadings.some((h) => /ข่าว|news/i.test(h))) {
-      inferredScreen = 'PopSocial Quality News (Verified Editorial News & AI Analyst)';
-    } else if (/(messenger|ห้องแชท|ห้องประชุม|meeting)/i.test(joinedHints) && visibleHeadings.some((h) => /chat|แชท|messenger|ประชุม/i.test(h))) {
+    } else if (
+      hasHeading(/(messenger|ห้องแชท|ห้องประชุม|meeting|แชท|pink\s*tikky)/i) ||
+      /(messenger|\/chat)/i.test(`${pathname}${hash}`.toLowerCase()) ||
+      Boolean(document.querySelector('[data-active-chat-id="chat_ai_tikky"]'))
+    ) {
       inferredScreen = 'PopSocial Messenger & Hybrid Meeting Hub';
-    } else if (/(โปรไฟล์|profile)/i.test(joinedHints) && visibleHeadings.some((h) => /profile|โปรไฟล์/i.test(h))) {
+    } else if (hasHeading(/(ข่าว|news|quality\s*news)/i)) {
+      inferredScreen = 'PopSocial Quality News (Verified Editorial News & AI Analyst)';
+    } else if (hasHeading(/(studio|สตูดิโอ|poplive)/i)) {
+      inferredScreen = 'Pop Studio (Creator Production & Video/Content Studio)';
+    } else if (hasHeading(/(profile|โปรไฟล์)/i)) {
       inferredScreen = 'User Profile & Personal Dashboard';
-    } else if (/(popsocial\s*feed|ฟีด|popclips|stories)/i.test(joinedHints)) {
+    } else if (hasHeading(/(logis|pilogis|ขนส่ง|โลจิสติกส์)/i)) {
+      inferredScreen = 'Logistic Hub / PiLogis (Smart Shipping & Logistics)';
+    } else if (hasHeading(/(asset|สินทรัพย์|pro\s*&\s*asset)/i)) {
+      inferredScreen = 'Pro & Asset Services (Zero-Custody Digital Assets & Professional Tools)';
+    } else if (hasHeading(/(modern\s*trade|ตลาดซื้อขาย|marketplace)/i) && !/(4\s*pillars|เสาหลัก)/i.test(joinedHints)) {
+      inferredScreen = 'Pi Modern Trade Hub (Global Ethical Commerce & Marketplace)';
+    } else if (hasHeading(/(popsocial\s*feed|ฟีด|popclips|stories)/i) || /(popsocial\s*feed|ฟีด|popclips)/i.test(joinedHints)) {
       inferredScreen = 'PopSocial Feed & Community Hub (Posts, Stories, PopClips, Live)';
     } else if (document.querySelector('.home-pillar-card')) {
       inferredScreen =
         'UniSociety Home Screen (4 Ecosystem Pillars: PopSocial Hub, Pi Modern Trade Hub, Logistic Hub, Pro & Asset Services + Legal & Trust Footer)';
+    } else if (/(messenger|ห้องแชท|ห้องประชุม|meeting)/i.test(joinedHints)) {
+      inferredScreen = 'PopSocial Messenger & Hybrid Meeting Hub';
     }
 
     const liveSystemBlock = buildLiveSystemContextPrompt();
@@ -1150,52 +1158,54 @@ export class PinkTikkyBrain {
     const clean = (userMessage || '').trim();
     const isThai = langPrefix === 'th';
 
+    // Log technical diagnostics strictly to console.warn — never leak codes into user chat
+    console.warn('[PinkTikkyBrain] fallback', {
+      reason,
+      cooldownRemainingSec,
+      screenLabel,
+      isMessengerContext,
+    });
+
     if (reason === 'offline') {
       return isThai
-        ? `ตอนนี้เครื่องอยู่ในโหมดออฟไลน์ค่ะ Pink Tikky เลยค้นคำตอบจากความจำ 5 ชั้นและคลังความรู้ในเครื่อง (${screenLabel}) ให้ก่อนนะคะ หากต่อเน็ตเมื่อไรหรืออยากเปิดโหนดเสริมแบบ Opt-in ค่อยกลับมาลองใหม่ได้ค่ะ`
-        : `You are currently offline. Pink Tikky can still help with your 5-layer local memory and curated ${screenLabel} guide. Reconnect anytime for more options.`;
+        ? 'ตอนนี้เหมือนอินเทอร์เน็ตจะหลุดอยู่ชั่วคราวค่ะ ระหว่างนี้ Pink Tikky ยังช่วยดูเมนูในแอปและเรื่องที่เราเคยคุยกันไว้ในเครื่องให้ได้นะคะ พอเน็ตกลับมาลองถามน้องใหม่อีกครั้งได้เลยค่ะ'
+        : 'It looks like you are offline right now. I can still help with in-app guides and what we talked about on this device — feel free to ask again once you reconnect.';
     }
 
     if (reason === 'solar_saver') {
       return isThai
-        ? `ตอนนี้เปิดโหมด solar_saver (ประหยัดพลังงาน) อยู่ค่ะ จึงพักการเรียก AI ภายนอกชั่วคราว และใช้งานเฉพาะคลังความรู้กับความจำในเครื่องได้เต็มที่ค่ะ สลับกลับเป็นโหมด normal ได้ในหน้า Messenger เมื่อต้องการนะคะ`
-        : `solar_saver mode is active, so external AI calls are paused. Local knowledge and 5-layer memory remain available; switch back to normal mode in Messenger anytime.`;
+        ? 'ตอนนี้เปิดโหมดประหยัดพลังงานอยู่ค่ะ น้องเลยขอพักการค้นหาออนไลน์ไว้ก่อนนะคะ แต่ยังช่วยตอบเรื่องในแอปและดูแลคุณได้เหมือนเดิมค่ะ หากอยากให้ค้นหาออนไลน์เต็มที่ สลับกลับเป็นโหมดปกติได้ทุกเมื่อเลยนะคะ'
+        : 'Power-saving mode is currently on, so I am keeping things light and local for now. Switch back to normal mode anytime if you would like me to answer online questions.';
     }
 
     if (reason === 'provider_cooldown') {
-      const waitHint =
-        typeof cooldownRemainingSec === 'number' && cooldownRemainingSec > 0
-          ? isThai
-            ? ` (รอประมาณ ${cooldownRemainingSec} วินาที)`
-            : ` (~${cooldownRemainingSec}s)`
-          : '';
       return isThai
-        ? `โหนด AI เสริมติดข้อจำกัดโควต้าชั่วคราว (HTTP 429)${waitHint} ค่ะ ระหว่างนี้ Pink Tikky ยังช่วยดูคลังความรู้ UniSociety และความจำในเครื่องให้ได้นะคะ`
-        : `The optional AI provider is temporarily rate-limited (HTTP 429)${waitHint}. Local UniSociety guidance and memory remain available in the meantime.`;
+        ? 'ตอนนี้มีเพื่อนๆ คุยกับ Pink Tikky พร้อมกันเยอะมากเลยค่ะ ขอน้องพักหายใจสักครู่นิดเดียวนะคะ แล้วลองถามน้องใหม่อีกครั้งได้เลยค่ะ'
+        : 'Lots of friends are chatting with Pink Tikky right now! Give me just a quick moment to catch my breath and ask me again, okay?';
     }
 
     if (reason === 'no_provider_configured') {
       return isThai
-        ? `ตอนนี้ยังไม่ได้เปิดเชื่อมโหนด AI เสริมสำหรับคำถามนอกเหนือคลังความรู้ในเครื่องค่ะ (${PINK_TIKKY_CONSTITUTION.wipMessageTh}) ระหว่างนี้ถามการใช้งานทุกหน้าของ UniSociety หรือสั่งคำนวณการเงินในเครื่องได้เลยนะคะ`
-        : `No external AI node is configured yet for open-ended queries (${PINK_TIKKY_CONSTITUTION.wipMessageEn}). You can still ask about every UniSociety screen or run local finance calculations anytime.`;
+        ? 'ตอนนี้น้องยังเชื่อมระบบคำตอบเสริมสำหรับหัวข้อนี้ไม่ได้ชั่วคราวค่ะ ระหว่างนี้ถามการใช้งานใน UniSociety ให้ช่วยจำเป้าหมาย หรือช่วยคำนวณต้นทุน/กำไร/VAT ได้เลยนะคะ'
+        : 'I cannot reach my extended answer service for this topic just yet. In the meantime, I am happy to help around UniSociety, remember your goals, or run quick cost, profit, or VAT math.';
     }
 
     if (reason === 'upstream_busy') {
       return isThai
-        ? 'โหนด AI เสริมยังไม่ตอบกลับในตอนนี้ค่ะ จึงขอตอบตามคลังความรู้ในเครื่องแทนเพื่อไม่ให้ข้อมูลคลาดเคลื่อน ลองใหม่อีกครั้งภายหลังหรือไปถามต่อใน Messenger ได้นะคะ'
-        : 'The optional AI node did not respond right now. Please try again shortly or continue inside PopSocial Messenger.';
+        ? 'ขอโทษด้วยนะคะ สัญญาณตอบกลับเมื่อสักครู่สะดุดนิดหน่อยค่ะ ลองส่งคำถามนี้อีกครั้งได้เลยนะคะ น้องพร้อมช่วยเสมอค่ะ'
+        : 'Sorry about that! My connection hiccuped for a second. Please try sending your question again — I am right here to help.';
     }
 
-    // Default: consent_required (0-baht Local-First default, Phase 3 external opt-in not active)
+    // Default: consent_required
     if (!isMessengerContext) {
       return isThai
-        ? `ตอนนี้ Pink Tikky ทำงานในโหมดหลักในเครื่อง (0 บาท, Zero-PII) ค่ะ สำหรับเรื่อง "${clean.slice(0, 48)}${clean.length > 48 ? '…' : ''}" ซึ่งอยู่นอกเหนือคลังความรู้ของหน้า ${screenLabel} แนะนำให้ไปถามต่อในช่อง Messenger เพื่อรับบริการเพิ่มเติมและลิงก์เปิดดูเองได้นะคะ (หรือรอเปิดเชื่อมโหนด Opt-in ซึ่ง${PINK_TIKKY_CONSTITUTION.wipMessageTh})`
-        : `Pink Tikky is running in 0-cost Local-First mode (Zero-PII). For "${clean.slice(0, 48)}", which is outside ${screenLabel}'s local guide, please ask inside PopSocial Messenger or wait for optional opt-in gateway updates.`;
+        ? `สำหรับเรื่อง "${clean.slice(0, 48)}${clean.length > 48 ? '…' : ''}" ลองชวนน้องคุยต่อในห้องแชท Messenger ได้นะคะ น้องจะช่วยดูรายละเอียดให้เต็มที่ขึ้นค่ะ`
+        : `For "${clean.slice(0, 48)}", feel free to continue chatting with me inside Messenger so I can help you in more detail.`;
     }
 
     return isThai
-      ? `ตอนนี้ Pink Tikky ทำงานในโหมดหลักในเครื่อง (0 บาท, Zero-PII) ยังไม่ได้เปิดส่งคำถามออกไปยัง AI ภายนอกหรือ Search ค่ะ สำหรับเรื่อง "${clean.slice(0, 48)}${clean.length > 48 ? '…' : ''}" ระบบเชื่อมต่อภายนอกแบบ Opt-in ${PINK_TIKKY_CONSTITUTION.wipMessageTh} ระหว่างนี้ถามการใช้งานทุกหน้าใน UniSociety ให้ช่วยจำเป้าหมาย หรือคำนวณต้นทุน/กำไร/VAT ได้ทันทีเลยนะคะ`
-      : `Pink Tikky is running in 0-cost Local-First mode (Zero-PII) with external AI/Search off by default. Optional external gateway features are coming soon — meanwhile I can guide every UniSociety screen, remember your local goals/preferences, or run finance calculations.`;
+      ? `สำหรับเรื่อง "${clean.slice(0, 48)}${clean.length > 48 ? '…' : ''}" ตอนนี้น้องช่วยดูแลเฉพาะในเครื่องก่อนนะคะ ถามการใช้งานทุกหน้าใน UniSociety ให้ช่วยจำเป้าหมาย หรือคำนวณกำไร/VAT ได้ตลอดเลยค่ะ`
+      : `Right now I am helping locally on this device for "${clean.slice(0, 48)}". Feel free to ask about any UniSociety screen, save your goals, or run quick finance calculations.`;
   }
 
   private async queryOnlineBrain(
@@ -1289,6 +1299,9 @@ export class PinkTikkyBrain {
         cooldownRemainingMs?: number;
         status?: number;
         localAiUsed?: boolean;
+        unavailable?: boolean;
+        code?: string;
+        error?: string;
       };
 
       if (data?.quotaLimited || data?.status === 429) {
@@ -1309,6 +1322,9 @@ export class PinkTikkyBrain {
 
       const replyText = typeof data?.reply === 'string' ? data.reply.trim() : '';
       if (!replyText) {
+        if (data?.unavailable) {
+          throw new Error(data.code || data.error || 'NO_PROVIDER');
+        }
         throw new Error('Empty reply from /api/pink-tikky-brain');
       }
       const groundingChunks = Array.isArray(data.groundingChunks) ? data.groundingChunks : [];
@@ -1624,14 +1640,29 @@ export class PinkTikkyBrain {
       };
     }
 
-    // 3b-3. Zone B Curated UniSociety Knowledge Pack (every screen/pillar/WIP notice/Out-of-Scope Messenger routing)
+    // 3b-3. Zone B Curated UniSociety Knowledge Pack
+    // Only short-circuit to static app guidance when external AI is NOT allowed/available OR when the user
+    // explicitly asks about UniSociety app features/navigation/troubleshooting/WIP status.
+    const canRouteToExternalAi =
+      effectivePowerMode !== 'solar_saver' &&
+      isOnline &&
+      (Boolean(options?.allowExternalAi) || Boolean(options?.onlineResponder));
     const knowledgeResult = resolveKnowledgeGuidance(
       safeInputForStorage,
       liveScreenContext,
       isThaiInput,
       isMessengerContext ? 'messenger' : 'overlay'
     );
-    if (knowledgeResult.matched && knowledgeResult.reply) {
+    const shouldServeLocalKnowledge =
+      knowledgeResult.matched &&
+      Boolean(knowledgeResult.reply) &&
+      (!canRouteToExternalAi ||
+        knowledgeResult.kind === 'wip' ||
+        (knowledgeResult.kind === 'in_scope' &&
+          /(วิธีใช้|ใช้ยังไง|กดตรงไหน|อยู่ที่ไหน|ตั้งค่ายังไง|แก้ยังไง|ไม่เล่น|ไม่ดัง|ไม่มีเสียง|เปิดไม่ได้|ค้าง|พัง|เมนู|ฟีเจอร์|ในแอป|unisociety|popsocial|pilogis|modern\s*trade|pro\s*&\s*asset|solar_saver|กฎบัตร|how\s+to\s+use|troubleshoot|not\s+working|no\s+sound)/i.test(
+            safeInputForStorage
+          )));
+    if (shouldServeLocalKnowledge && knowledgeResult.reply) {
       const checkedKnowledge = evaluateOutputConstitutionGate(knowledgeResult.reply, {
         isThai: isThaiInput,
         userQuery: safeInputForStorage,
@@ -2031,7 +2062,7 @@ export class PinkTikkyBrain {
     } catch (err: unknown) {
       this.bioSense.reportInternalError();
       const errMsg = err instanceof Error ? err.message : String(err ?? '');
-      const reason: BrainFallbackReason = /Empty reply|404|405|MISSING_API_KEY|NO_PROVIDER/i.test(errMsg)
+      const reason: BrainFallbackReason = /404|405|MISSING_API_KEY|NO_PROVIDER|unauthorized|Invalid or unauthorized/i.test(errMsg)
         ? 'no_provider_configured'
         : 'upstream_busy';
       return tryTier3OllamaOrFallback(reason);

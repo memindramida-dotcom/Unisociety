@@ -223,7 +223,10 @@ const WIP_FEATURE_PATTERN =
  * Queries about external world info, live news, weather, prices, coding outside app, or general web search.
  */
 const EXTERNAL_WORLD_PATTERN =
-  /(ราคาทอง|ราคาหุ้น|ราคาบิทคอยน์|bitcoin|ราคาเหรียญ|pi\s*coin\s*ราคา|พยากรณ์อากาศ|อากาศวันนี้|ฝนตกไหม|ผลบอล|หวย|ข่าวโลก|ข่าวด่วน|วันนี้เกิดอะไร|wikipedia|google|หาเว็บ|ขอลิงก์|ส่งลิงก์|แนะนำร้าน|สูตรอาหาร|การบ้าน|แปลเอกสาร|เขียนโค้ด\s*(?:python|java|rust|c\+\+|php|sql)|latest\s+news|live\s+price|weather\s+today|stock\s+price|find\s+link|search\s+the\s+web|send\s+me\s+a\s+link)/i;
+  /(ราคาทอง|ราคาหุ้น|ราคาบิทคอยน์|bitcoin|ราคาเหรียญ|pi\s*coin\s*ราคา|พยากรณ์อากาศ|อากาศวันนี้|ฝนตกไหม|ผลบอล|หวย|ข่าวโลก|ข่าวด่วน|วันนี้เกิดอะไร|wikipedia|google|กูเกิล|กลูเกิ้ล|กูเกิ้ล|หาเว็บ|หาข้อมูล|ค้นหา|เช็กข้อมูล|ตรวจสอบข้อมูล|สมัคร\s*pi|pi\s*network|ขอลิงก์|ส่งลิงก์|แนะนำร้าน|สูตรอาหาร|การบ้าน|แปลเอกสาร|เขียนโค้ด\s*(?:python|java|rust|c\+\+|php|sql)|latest\s+news|live\s+price|weather\s+today|stock\s+price|find\s+link|search\s+the\s+web|send\s+me\s+a\s+link|how\s+to\s+(?:sign\s*up|register|join))/i;
+
+const APP_SCOPED_INTENT_PATTERN =
+  /(วิธีใช้|ใช้ยังไง|กดตรงไหน|อยู่ที่ไหน|ตั้งค่ายังไง|เปิดหน้า|ไปหน้า|พาไป|เข้าเมนู|มีเมนู|ฟีเจอร์|ในแอป|unisociety|popsocial|pilogis|modern\s*trade|pro\s*&\s*asset|solar_saver|กฎบัตร|legal\s*charter|how\s+to\s+use|open\s+page|go\s+to)/i;
 
 const TROUBLESHOOT_PATTERN =
   /(ไม่ทำงาน|พัง|ค้าง|ไม่เล่น|ไม่ดัง|ไม่มีเสียง|เปิดไม่ได้|ขึ้นไม่ครบ|ไม่ซิงค์|หายไป|กดไม่ได้|แก้ยังไง|แก้ไข|ปัญหา|error|bug|broken|not\s+working|no\s+sound|silent|stuck|fix|troubleshoot|help)/i;
@@ -304,30 +307,20 @@ export function resolveKnowledgeGuidance(
 
   const wantsTroubleshoot = TROUBLESHOOT_PATTERN.test(clean);
   const wantsHowTo = HOWTO_PATTERN.test(clean);
+  const hasAppScopedIntent = APP_SCOPED_INTENT_PATTERN.test(clean);
 
-  // 3. External world/web questions outside UniSociety local scope
-  if (EXTERNAL_WORLD_PATTERN.test(clean) && bestScore < 4) {
-    if (!isMessengerScreen) {
-      return {
-        matched: true,
-        kind: 'out_of_scope_external',
-        entry: currentEntry,
-        recommendedAction: 'open_messenger',
-        reply: isThai
-          ? 'คำถามนี้อยู่นอกเหนือส่วนของหน้าปัจจุบันค่ะ แนะนำให้ไปถาม Pink Tikky ในช่อง Messenger เพื่อรับบริการเพิ่มเติมและส่งลิงก์ให้คุณเปิดดูต่อเองได้เลยนะคะ (ข้อมูลเว็บภายนอกจะอยู่ชั่วคราวใน Zone D ไม่ถูกปักหมุดถาวรค่ะ)'
-          : 'This question is outside the current screen’s scope. Please ask Pink Tikky inside PopSocial Messenger for extended help and links you can open yourself (external web info stays strictly ephemeral in Zone D).',
-      };
-    }
+  // 3. External world / web search / general info-seeking questions bypass static page cards
+  if (EXTERNAL_WORLD_PATTERN.test(clean) && !hasAppScopedIntent && !wantsTroubleshoot) {
     return {
       matched: false,
       kind: 'out_of_scope_external',
       entry: currentEntry,
-      recommendedAction: 'open_messenger',
+      recommendedAction: isMessengerScreen ? undefined : 'open_messenger',
     };
   }
 
-  // 4. Matched a specific UniSociety page/feature
-  if (bestEntry && bestScore >= 2) {
+  // 4. Matched a specific UniSociety page/feature ONLY when user asks about the app/page/troubleshooting/how-to
+  if (bestEntry && bestScore >= 2 && (hasAppScopedIntent || wantsTroubleshoot || wantsHowTo)) {
     const askingDifferentPage =
       Boolean(currentEntry) &&
       bestEntry.id !== currentEntry!.id &&

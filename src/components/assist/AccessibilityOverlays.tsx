@@ -303,7 +303,11 @@ export const AccessibilityOverlays: React.FC<AccessibilityOverlaysProps> = ({
       announce(`"${cleaned}"`, false);
       try {
         const brain = getSharedPinkTikkyBrain();
-        const result = await brain.ask(cleaned);
+        const result = await brain.ask(cleaned, {
+          allowExternalAi: true,
+          allowExternalSearch: true,
+          outOfScopeContext: 'overlay',
+        });
         if (result.reply) {
           announce(result.reply, true);
         }

@@ -332,6 +332,9 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
         const brain = getSharedPinkTikkyBrain();
         const result = await brain.ask(transcript, {
           extraSystemContext: handsBusyContext,
+          allowExternalAi: true,
+          allowExternalSearch: true,
+          outOfScopeContext: 'overlay',
         });
         const currentPrefix = getLangPrefix(pinkTikkyVoiceSettings.getSettings().lang);
         const replyPrefix = getLangPrefix(result.detectedLang);

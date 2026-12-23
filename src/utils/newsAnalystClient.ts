@@ -298,23 +298,7 @@ export async function streamPinkTikkyLive(
 
     if (!isFallback) return null;
 
-    const contextLabel =
-      params.articleHeadline?.trim() ||
-      params.activeScreen ||
-      'UniSociety';
-    if (langPrefix === 'th') {
-      return `รับทราบค่ะ สำหรับเรื่อง ${contextLabel} Pink Tikky พร้อมช่วยนำทางและดูแลอยู่ตรงนี้เลยค่ะ อยากให้พาไปเปิดหน้า PopSocial, Pi Modern Trade Hub, PiLogis หรือ Pro & Asset ดีคะ`;
-    }
-    if (langPrefix === 'ja') {
-      return `承知しました！${contextLabel} についてご案内できます。PopSocial、Modern Trade Hub、PiLogis、Pro & Asset のどちらを開きましょうか？`;
-    }
-    if (langPrefix === 'ko') {
-      return `알겠어요! ${contextLabel} 관련해서 바로 도와드릴게요. PopSocial, Modern Trade Hub, PiLogis, Pro & Asset 중 어디로 이동할까요?`;
-    }
-    if (langPrefix === 'zh') {
-      return `好的！关于 ${contextLabel}，Pink Tikky 可以马上带您前往 PopSocial、Modern Trade Hub、PiLogis 或 Pro & Asset，您想先看哪个呢？`;
-    }
-    return `Got it! For ${contextLabel}, Pink Tikky is right here to guide you across PopSocial, Pi Modern Trade Hub, PiLogis, or Pro & Asset. Where would you like to go next?`;
+    return null;
   };
 
   // Zero-Latency Client-Side Local Fast-Path for greetings & everyday phrases
@@ -325,14 +309,37 @@ export async function streamPinkTikkyLive(
     return { ok: true, fullText: instantLocal };
   }
 
-  const returnSeamlessLocalFallback = (): StreamPinkTikkyLiveResult => {
-    const localReply = buildLocalLiveReply(true) || (isThai
-      ? 'รับทราบค่ะ Pink Tikky พร้อมช่วยนำทางและดูแลใน UniSociety ตลอดเวลาเลยนะคะ'
-      : 'Got it! Pink Tikky is right here to guide you across UniSociety anytime.');
-    params.onPartialText?.(localReply);
-    params.onSentence(localReply);
-    return { ok: true, fullText: localReply };
+  const returnHonestErrorFallback = (reason: 'offline' | 'http' | 'empty' | 'network', status?: number): StreamPinkTikkyLiveResult => {
+    // Keep technical details strictly in console.warn — never leak HTTP error codes to users
+    console.warn('[PinkTikkyLive] fallback', { reason, status });
+    const message =
+      reason === 'offline'
+        ? isThai
+          ? 'ตอนนี้เหมือนอินเทอร์เน็ตจะหลุดอยู่ชั่วคราวค่ะ พอต่อเน็ตกลับมาแล้วลองชวนน้องคุยใหม่อีกครั้งนะคะ'
+          : 'It looks like you are offline right now. Please reconnect and chat with me again anytime.'
+        : reason === 'http'
+          ? status === 429
+            ? isThai
+              ? 'ตอนนี้มีเพื่อนๆ คุยกับ Pink Tikky พร้อมกันเยอะมากเลยค่ะ ขอน้องพักหายใจสักครู่นิดเดียวนะคะ แล้วลองถามใหม่อีกครั้งได้เลยค่ะ'
+              : 'So many friends are chatting with Pink Tikky right now! Please give me a quick moment and ask again.'
+            : isThai
+              ? 'ขอโทษด้วยนะคะ สัญญาณตอบกลับเมื่อสักครู่สะดุดนิดหน่อยค่ะ ลองพูดหรือพิมพ์ถามน้องใหม่อีกครั้งได้เลยนะคะ'
+              : 'Sorry about that! My connection hiccuped for a moment. Please try speaking or typing your question again.'
+          : reason === 'empty'
+            ? isThai
+              ? 'ขอโทษนะคะ เมื่อสักครู่น้องคิดคำตอบไม่ทันนิดหน่อย ลองถามน้องใหม่อีกครั้งได้เลยค่ะ'
+              : 'Sorry, I missed a beat on that reply! Please try asking me again.'
+            : isThai
+              ? 'สัญญาณการเชื่อมต่อสะดุดชั่วคราวค่ะ ลองพูดหรือพิมพ์คุยกับน้องใหม่อีกครั้งได้เลยนะคะ'
+              : 'My connection hiccuped temporarily. Please try speaking or typing to me again!';
+    params.onPartialText?.(message);
+    params.onSentence(message);
+    return { ok: false, fullText: message, error: reason };
   };
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return returnHonestErrorFallback('offline');
+  }
 
   try {
     const { buildLiveSystemContextPrompt } = await import('./liveSystemContext');
@@ -362,7 +369,7 @@ export async function streamPinkTikkyLive(
     });
 
     if (!response.ok || !response.body) {
-      return returnSeamlessLocalFallback();
+      return returnHonestErrorFallback('http', response.status);
     }
 
     const reader = response.body.getReader();
@@ -432,7 +439,7 @@ export async function streamPinkTikkyLive(
 
     const normalizedFull = fullText.replace(/\s+/g, ' ').trim();
     if (!normalizedFull) {
-      return returnSeamlessLocalFallback();
+      return returnHonestErrorFallback('empty');
     }
     params.onPartialText?.(normalizedFull);
     return { ok: true, fullText: normalizedFull };
@@ -440,7 +447,7 @@ export async function streamPinkTikkyLive(
     if (params.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
       return { ok: false, fullText: '', aborted: true };
     }
-    return returnSeamlessLocalFallback();
+    return returnHonestErrorFallback('network');
   }
 }
 

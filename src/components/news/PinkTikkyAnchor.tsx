@@ -919,6 +919,9 @@ export const PinkTikkyAnchor: React.FC<PinkTikkyAnchorProps> = ({
         const brain = getSharedPinkTikkyBrain();
         const result = await brain.ask(transcript, {
           extraSystemContext: handsBusyContext,
+          allowExternalAi: true,
+          allowExternalSearch: true,
+          outOfScopeContext: 'overlay',
         });
 
         const currentPrefix = getLangPrefix(pinkTikkyVoiceSettings.getSettings().lang);

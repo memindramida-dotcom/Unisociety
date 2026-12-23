@@ -88,7 +88,11 @@ import {
   type SharedFeedPostCard,
   type UnblockRequestItem,
 } from './messengerTypes';
-import { PinkTikkyBrain, type PowerMode } from '../../services/PinkTikkyBrain';
+import {
+  getSharedPinkTikkyBrain,
+  type PinkTikkyBrain,
+  type PowerMode,
+} from '../../services/PinkTikkyBrain';
 import type { EvolutionState } from '../../services/PinkTikkyEvolutionEngine';
 import { useAppLanguage } from '../../context/AppLanguageContext';
 import {
@@ -357,7 +361,7 @@ export const PopSocialMessenger: React.FC<PopSocialMessengerProps> = ({
   const aiReplyTimerRef = useRef<number | null>(null);
   const tikkyBrainRef = useRef<PinkTikkyBrain | null>(null);
   if (!tikkyBrainRef.current) {
-    tikkyBrainRef.current = new PinkTikkyBrain('popsocial_user');
+    tikkyBrainRef.current = getSharedPinkTikkyBrain();
   }
 
   const [tikkyEvolution, setTikkyEvolution] = useState<EvolutionState>(() =>
@@ -511,10 +515,20 @@ export const PopSocialMessenger: React.FC<PopSocialMessengerProps> = ({
             isOnline: tikkyIsOnlineRef.current,
             powerModeOverride: tikkyPowerModeRef.current,
             extraSystemContext: handsBusyContext,
+            allowExternalAi: true,
+            allowExternalSearch: true,
+            outOfScopeContext: 'messenger',
           });
           setTikkyEvolution(result.evolutionState);
           setTikkyPowerMode(result.powerMode);
-          setTikkyLastSource(result.isOnlineUsed ? 'online' : 'offline_local');
+          const hasFallbackFailure =
+            result.fallbackReason === 'offline' ||
+            result.fallbackReason === 'solar_saver' ||
+            result.fallbackReason === 'provider_cooldown' ||
+            result.fallbackReason === 'no_provider_configured' ||
+            result.fallbackReason === 'upstream_busy' ||
+            result.fallbackReason === 'consent_required';
+          setTikkyLastSource(hasFallbackFailure ? 'offline_local' : 'online');
 
           const replyMsg: MessengerMessage = {
             id: `ai_voice_${Date.now() + 1}`,
@@ -1141,11 +1155,21 @@ export const PopSocialMessenger: React.FC<PopSocialMessengerProps> = ({
           .ask(userText, {
             isOnline: tikkyIsOnline,
             powerModeOverride: tikkyPowerMode,
+            allowExternalAi: true,
+            allowExternalSearch: true,
+            outOfScopeContext: 'messenger',
           })
           .then((result) => {
             setTikkyEvolution(result.evolutionState);
             setTikkyPowerMode(result.powerMode);
-            setTikkyLastSource(result.isOnlineUsed ? 'online' : 'offline_local');
+            const hasFallbackFailure =
+              result.fallbackReason === 'offline' ||
+              result.fallbackReason === 'solar_saver' ||
+              result.fallbackReason === 'provider_cooldown' ||
+              result.fallbackReason === 'no_provider_configured' ||
+              result.fallbackReason === 'upstream_busy' ||
+              result.fallbackReason === 'consent_required';
+            setTikkyLastSource(hasFallbackFailure ? 'offline_local' : 'online');
             const nowTime = formatNowTime();
             const replyMessage: MessengerMessage = {
               id: `ai_tx_${Date.now() + 1}`,
@@ -2422,7 +2446,10 @@ export const PopSocialMessenger: React.FC<PopSocialMessengerProps> = ({
 
             {/* PINK TIKKY BRAIN & UNIVERSAL HANDS-FREE STATUS BAR */}
             {activeContact.id === 'chat_ai_tikky' && (
-              <div className="shrink-0 bg-[#FFFBE6] border-b border-[#D4AF37]/50 px-3 py-1.5 space-y-1.5 text-[11px]">
+              <div
+                data-active-chat-id="chat_ai_tikky"
+                className="shrink-0 bg-[#FFFBE6] border-b border-[#D4AF37]/50 px-3 py-1.5 space-y-1.5 text-[11px]"
+              >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0E4D34] text-[#F6D87E] font-extrabold shrink-0">
