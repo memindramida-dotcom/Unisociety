@@ -1779,7 +1779,16 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
         return false;
       }
       const ok = await ensureParentUserDoc(authUser);
-      if (!ok) return false;
+      if (!ok) {
+        if (!SEED_POST_IDS.has(post.id)) {
+          uniSocietyMeshHub.enqueueOfflineAction(
+            status === 'deleted' ? 'post_tombstone' : 'post_upsert',
+            { entityId: post.id, status, zeroPii: true },
+            { postId: post.id, post, status, meta }
+          );
+        }
+        return false;
+      }
 
       const uid = authUser.uid;
       const docId = sanitizeFirestoreDocId(post.id, 'post');
@@ -2318,16 +2327,41 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
         });
         pendingUploads.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
 
+        // Preserve any non-deleted local-only, offline-queued, or Supabase-synced posts that are not yet in Firestore
+        const preservedLocalPosts = postsRef.current.filter(
+          (localPost) =>
+            Boolean(localPost?.id) &&
+            !SEED_POST_IDS.has(localPost.id) &&
+            !cloudHandledIds.has(localPost.id) &&
+            !seenActivePostIds.has(localPost.id) &&
+            !hiddenSeedPostsRef.current.has(localPost.id)
+        );
+        for (const preserved of preservedLocalPosts) {
+          seenActivePostIds.add(preserved.id);
+        }
+
         const visibleSeeds = INITIAL_FEED_POSTS.filter(
           (seed) =>
             !cloudHandledIds.has(seed.id) &&
             !seenActivePostIds.has(seed.id) &&
             !hiddenSeedPostsRef.current.has(seed.id)
         );
-        const mergedActive = [...pendingUploads, ...activeFromCloud, ...visibleSeeds];
+        const mergedActive = [...pendingUploads, ...activeFromCloud, ...preservedLocalPosts, ...visibleSeeds]
+          .sort((a, b) => {
+            const aIsSeed = SEED_POST_IDS.has(a.id);
+            const bIsSeed = SEED_POST_IDS.has(b.id);
+            if (aIsSeed !== bIsSeed) return aIsSeed ? 1 : -1;
+            return (b.createdAt ?? 0) - (a.createdAt ?? 0);
+          });
+        postsRef.current = mergedActive;
         setPosts(mergedActive);
         setArchivedPosts(archivedFromCloud);
-        saveFeedPostsToStorage(mergedActive);
+        const saveResult = saveFeedPostsToStorage(mergedActive);
+        if (!saveResult.ok && saveResult.quotaExceeded) {
+          setSyncError(
+            'พื้นที่เก็บข้อมูลในเครื่องเต็ม (localStorage quota) บางโพสต์หรือสื่ออาจต้องซิงก์ขึ้นคลาวด์เพื่อเก็บรักษา'
+          );
+        }
         void hydrateMissingVideos(mergedActive, archivedFromCloud, [], [], [], uid);
       } catch (error) {
         logFirestoreError(error, OperationType.LIST, postsPath);
@@ -2797,7 +2831,12 @@ export const AccountSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
           : [...prev, post];
       postsRef.current = next;
       setPosts(next);
-      saveFeedPostsToStorage(next);
+      const saveResult = saveFeedPostsToStorage(next);
+      if (!saveResult.ok && saveResult.quotaExceeded) {
+        setSyncError(
+          'พื้นที่เก็บข้อมูลในเครื่องเต็มชั่วคราว (localStorage quota) ระบบกำลังพยายามซิงก์โพสต์นี้ขึ้นคลาวด์แทน'
+        );
+      }
 
       // Stage 1: Real IndexedDB Smart Cache persistence (Base64 chunks <= 8 MB) + background fan-out
       const mediaItems: Array<{ key: string; url: string }> = [];

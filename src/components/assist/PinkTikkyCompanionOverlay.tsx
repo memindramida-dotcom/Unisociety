@@ -211,6 +211,139 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
     []
   );
 
+  // Shared command/Q&A processor used by both voice transcript and Pi Browser Quick Assist bar
+  const processTranscriptCommand = useCallback(
+    async (transcript: string, handsBusyContext: string, showVisualReply = false) => {
+      const voice = voiceEngineRef.current;
+      if (!voice) return;
+      const {
+        onNavigateHome: navHome,
+        onOpenLegal: openLegal,
+        onOpenPillar: openPillar,
+        onNavigateRoute: navRoute,
+      } = handlersRef.current;
+
+      const replyAndSpeak = (replyText: string, langCode?: string) => {
+        voice.speak(replyText, langCode, { ignoreMute: showVisualReply, suppressKeepAlive: showVisualReply });
+      };
+
+      // Stage 1 voice reply: "พาไปอ่าน", "ได้เลย", "โอเค" -> navigate straight to Legal Charter
+      if (!isLegalConsentAccepted() && isGoToLegalVoiceCommand(transcript)) {
+        voice.muteAndStopAll();
+        openLegal('privacy');
+        return;
+      }
+
+      // Global Flexible Voice Intents (Stop/Pause, Any Language Switch, Speed, Mute)
+      const intent = matchPinkTikkyVoiceIntent(transcript);
+      if (intent) {
+        if (intent.type === 'STOP_CONVERSATION') {
+          voice.stopConversationWithFarewell(transcript);
+          return;
+        }
+
+        if (intent.type !== 'NAVIGATE') {
+          const applied = applyPinkTikkySettingIntent(intent);
+          if (applied && applied.shouldSpeak) {
+            replyAndSpeak(applied.confirmationText, applied.nextSettings.lang);
+          }
+          return;
+        }
+      }
+
+      const currentLang = pinkTikkyVoiceSettings.getSettings().lang;
+      const isTh = getLangPrefix(currentLang) === 'th';
+
+      // Unified Voice Resize (Single Source of Truth 0.6x–2.8x + localStorage)
+      const resizeIntent = matchVoiceResizeIntent(transcript);
+      if (resizeIntent) {
+        const { speechConfirmation } = applyVoiceResizeIntent(resizeIntent, isTh);
+        replyAndSpeak(speechConfirmation, currentLang);
+        return;
+      }
+
+      // Full App Navigation via classifyHandsFreeVoiceCommand (all PopSocial routes + pillars + legal + home)
+      const classified = classifyHandsFreeVoiceCommand(transcript);
+      if (classified.intent === 'NAV_ROUTE' && classified.targetRoute) {
+        const labelMap: Record<PopSocialRouteId, string> = {
+          hub: isTh ? 'กำลังพาไปหน้า PopSocial Hub ค่ะ' : 'Opening PopSocial Hub.',
+          feed: isTh ? 'กำลังพาไปหน้าฟีด PopSocial ค่ะ' : 'Opening PopSocial Feed.',
+          news: isTh ? 'กำลังพาไปหน้าข่าวคุณภาพค่ะ' : 'Opening Quality News.',
+          studio: isTh ? 'กำลังพาไปหน้า Pop Studio ค่ะ' : 'Opening Pop Studio.',
+          chat: isTh ? 'กำลังพาไปหน้าแชทและห้องประชุมค่ะ' : 'Opening Chat and Meetings.',
+          profile: isTh ? 'กำลังพาไปหน้าโปรไฟล์ของคุณค่ะ' : 'Opening your Profile.',
+        };
+        if (isLegalConsentAccepted() || showVisualReply) {
+          replyAndSpeak(labelMap[classified.targetRoute], currentLang);
+        }
+        navRoute(classified.targetRoute);
+        return;
+      }
+      if (classified.intent === 'NAV_PILLAR' && classified.targetPillar) {
+        if (isLegalConsentAccepted() || showVisualReply) {
+          replyAndSpeak(getNavigationConfirmationText(classified.targetPillar, currentLang), currentLang);
+        }
+        openPillar(classified.targetPillar);
+        return;
+      }
+      if (classified.intent === 'NAV_LEGAL') {
+        replyAndSpeak(getNavigationConfirmationText('legal', currentLang), currentLang);
+        openLegal(classified.targetLegalTab || 'privacy');
+        return;
+      }
+      if (classified.intent === 'NAV_HOME' || classified.intent === 'NAV_BACK') {
+        replyAndSpeak(getNavigationConfirmationText('home', currentLang), currentLang);
+        navHome?.();
+        return;
+      }
+
+      if (intent?.type === 'NAVIGATE') {
+        const confirmSpeech = getNavigationConfirmationText(intent.target, currentLang);
+        if (intent.target === 'legal') {
+          replyAndSpeak(confirmSpeech, currentLang);
+          openLegal('privacy');
+          return;
+        }
+        if (intent.target === 'home') {
+          replyAndSpeak(confirmSpeech, currentLang);
+          navHome?.();
+          return;
+        }
+        if (isLegalConsentAccepted() || showVisualReply) {
+          replyAndSpeak(confirmSpeech, currentLang);
+        }
+        openPillar(intent.target);
+        return;
+      }
+
+      // Voice GPS Co-Pilot command handler
+      const navResult = parseVoiceNavigationCommand(transcript);
+      if (navResult) {
+        if (evaluateSleepCurfew().isCurfewWindow) {
+          activateNightShiftOverride();
+        }
+        setActiveGpsRoute(navResult);
+        replyAndSpeak(navResult.spokenConfirmation);
+        return;
+      }
+
+      // Open Q&A / Global Multilingual Conversation via shared PinkTikkyBrain
+      if (isLegalConsentAccepted() || showVisualReply) {
+        const brain = getSharedPinkTikkyBrain();
+        const result = await brain.ask(transcript, {
+          extraSystemContext: handsBusyContext,
+        });
+        const currentPrefix = getLangPrefix(pinkTikkyVoiceSettings.getSettings().lang);
+        const replyPrefix = getLangPrefix(result.detectedLang);
+        if (replyPrefix !== currentPrefix) {
+          pinkTikkyVoiceSettings.setLang(result.detectedLang, { cancelSpeech: false });
+        }
+        replyAndSpeak(result.reply, result.detectedLang);
+      }
+    },
+    []
+  );
+
   // Configure PinkTikkyVoiceEngine callbacks ONCE on mount (never cancels speech on parent re-renders!)
   useEffect(() => {
     const voice = voiceEngineRef.current;
@@ -223,131 +356,12 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
         }
       },
       onTranscriptReady: async (transcript, handsBusyContext) => {
-        const {
-          onNavigateHome: navHome,
-          onOpenLegal: openLegal,
-          onOpenPillar: openPillar,
-          onNavigateRoute: navRoute,
-        } = handlersRef.current;
-
-        // Stage 1 voice reply: "พาไปอ่าน", "ได้เลย", "โอเค" -> navigate straight to Legal Charter
-        if (!isLegalConsentAccepted() && isGoToLegalVoiceCommand(transcript)) {
-          voice.muteAndStopAll();
-          openLegal('privacy');
-          return;
-        }
-
-        // Global Flexible Voice Intents (Stop/Pause, Any Language Switch, Speed, Mute)
-        const intent = matchPinkTikkyVoiceIntent(transcript);
-        if (intent) {
-          if (intent.type === 'STOP_CONVERSATION') {
-            voice.stopConversationWithFarewell(transcript);
-            return;
-          }
-
-          if (intent.type !== 'NAVIGATE') {
-            const applied = applyPinkTikkySettingIntent(intent);
-            if (applied && applied.shouldSpeak) {
-              voice.speak(applied.confirmationText, applied.nextSettings.lang);
-            }
-            return;
-          }
-        }
-
-        const currentLang = pinkTikkyVoiceSettings.getSettings().lang;
-        const isTh = getLangPrefix(currentLang) === 'th';
-
-        // Unified Voice Resize (Single Source of Truth 0.6x–2.8x + localStorage)
-        const resizeIntent = matchVoiceResizeIntent(transcript);
-        if (resizeIntent) {
-          const { speechConfirmation } = applyVoiceResizeIntent(resizeIntent, isTh);
-          voice.speak(speechConfirmation, currentLang);
-          return;
-        }
-
-        // Full App Navigation via classifyHandsFreeVoiceCommand (all PopSocial routes + pillars + legal + home)
-        const classified = classifyHandsFreeVoiceCommand(transcript);
-        if (classified.intent === 'NAV_ROUTE' && classified.targetRoute) {
-          if (isLegalConsentAccepted()) {
-            const labelMap: Record<PopSocialRouteId, string> = {
-              hub: isTh ? 'กำลังพาไปหน้า PopSocial Hub ค่ะ' : 'Opening PopSocial Hub.',
-              feed: isTh ? 'กำลังพาไปหน้าฟีด PopSocial ค่ะ' : 'Opening PopSocial Feed.',
-              news: isTh ? 'กำลังพาไปหน้าข่าวคุณภาพค่ะ' : 'Opening Quality News.',
-              studio: isTh ? 'กำลังพาไปหน้า Pop Studio ค่ะ' : 'Opening Pop Studio.',
-              chat: isTh ? 'กำลังพาไปหน้าแชทและห้องประชุมค่ะ' : 'Opening Chat and Meetings.',
-              profile: isTh ? 'กำลังพาไปหน้าโปรไฟล์ของคุณค่ะ' : 'Opening your Profile.',
-            };
-            voice.speak(labelMap[classified.targetRoute], currentLang);
-          }
-          navRoute(classified.targetRoute);
-          return;
-        }
-        if (classified.intent === 'NAV_PILLAR' && classified.targetPillar) {
-          if (isLegalConsentAccepted()) {
-            voice.speak(getNavigationConfirmationText(classified.targetPillar, currentLang), currentLang);
-          }
-          openPillar(classified.targetPillar);
-          return;
-        }
-        if (classified.intent === 'NAV_LEGAL') {
-          voice.speak(getNavigationConfirmationText('legal', currentLang), currentLang);
-          openLegal(classified.targetLegalTab || 'privacy');
-          return;
-        }
-        if (classified.intent === 'NAV_HOME' || classified.intent === 'NAV_BACK') {
-          voice.speak(getNavigationConfirmationText('home', currentLang), currentLang);
-          navHome?.();
-          return;
-        }
-
-        if (intent?.type === 'NAVIGATE') {
-          const confirmSpeech = getNavigationConfirmationText(intent.target, currentLang);
-          if (intent.target === 'legal') {
-            voice.speak(confirmSpeech, currentLang);
-            openLegal('privacy');
-            return;
-          }
-          if (intent.target === 'home') {
-            voice.speak(confirmSpeech, currentLang);
-            navHome?.();
-            return;
-          }
-          if (isLegalConsentAccepted()) {
-            voice.speak(confirmSpeech, currentLang);
-          }
-          openPillar(intent.target);
-          return;
-        }
-
-        // Voice GPS Co-Pilot command handler
-        const navResult = parseVoiceNavigationCommand(transcript);
-        if (navResult) {
-          if (evaluateSleepCurfew().isCurfewWindow) {
-            activateNightShiftOverride();
-          }
-          setActiveGpsRoute(navResult);
-          voice.speak(navResult.spokenConfirmation);
-          return;
-        }
-
-        // Open Q&A / Global Multilingual Conversation via shared PinkTikkyBrain
-        if (isLegalConsentAccepted()) {
-          const brain = getSharedPinkTikkyBrain();
-          const result = await brain.ask(transcript, {
-            extraSystemContext: handsBusyContext,
-          });
-          const currentPrefix = getLangPrefix(pinkTikkyVoiceSettings.getSettings().lang);
-          const replyPrefix = getLangPrefix(result.detectedLang);
-          if (replyPrefix !== currentPrefix) {
-            pinkTikkyVoiceSettings.setLang(result.detectedLang, { cancelSpeech: false });
-          }
-          voice.speak(result.reply, result.detectedLang);
-        }
+        await processTranscriptCommand(transcript, handsBusyContext, false);
       },
     });
-  }, []);
+  }, [processTranscriptCommand]);
 
-  // Unlock browser speech synthesis SYNCHRONOUSLY on first click/tap/keyboard gesture if autoplay blocked initial voice
+  // Unlock browser speech synthesis SYNCHRONOUSLY on click/touchend/keydown (avoid touchstart/pointerdown burning pending speech while scrolling)
   useEffect(() => {
     const handleFirstGesture = () => {
       unlockMobileSpeechAutoplay();
@@ -360,13 +374,11 @@ export const PinkTikkyCompanionOverlay: React.FC<PinkTikkyCompanionOverlayProps>
     };
 
     window.addEventListener('click', handleFirstGesture, { passive: true, capture: true });
-    window.addEventListener('pointerdown', handleFirstGesture, { passive: true, capture: true });
-    window.addEventListener('touchstart', handleFirstGesture, { passive: true, capture: true });
+    window.addEventListener('touchend', handleFirstGesture, { passive: true, capture: true });
     window.addEventListener('keydown', handleFirstGesture, { passive: true, capture: true });
     return () => {
       window.removeEventListener('click', handleFirstGesture, true);
-      window.removeEventListener('pointerdown', handleFirstGesture, true);
-      window.removeEventListener('touchstart', handleFirstGesture, true);
+      window.removeEventListener('touchend', handleFirstGesture, true);
       window.removeEventListener('keydown', handleFirstGesture, true);
     };
   }, [speakWithGestureFallback]);

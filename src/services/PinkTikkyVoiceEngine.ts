@@ -324,6 +324,8 @@ export class PinkTikkyVoiceEngine {
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
   private resumeListeningTimer: ReturnType<typeof setTimeout> | null = null;
   private keepAliveTimer: ReturnType<typeof setTimeout> | null = null;
+  private speechStartWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  private speechWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
   private lastRestartAt: number = 0;
   private isUserInitiatedStart: boolean = false;
   private triedMicWakeupRecovery: boolean = false;
@@ -565,7 +567,8 @@ export class PinkTikkyVoiceEngine {
         const videos = document.querySelectorAll('video');
         for (let i = 0; i < videos.length; i += 1) {
           const video = videos[i];
-          if (!video.paused && !video.ended && video.readyState >= 2) {
+          // Ignore muted autoplay feed clips so they never permanently silence Pink Tikky
+          if (!video.paused && !video.ended && video.readyState >= 2 && !video.muted && video.volume > 0) {
             return true;
           }
         }
@@ -656,6 +659,17 @@ export class PinkTikkyVoiceEngine {
     if (this.keepAliveTimer !== null) {
       clearTimeout(this.keepAliveTimer);
       this.keepAliveTimer = null;
+    }
+  }
+
+  private clearSpeechWatchdogTimers(): void {
+    if (this.speechStartWatchdogTimer !== null) {
+      clearTimeout(this.speechStartWatchdogTimer);
+      this.speechStartWatchdogTimer = null;
+    }
+    if (this.speechWatchdogTimer !== null) {
+      clearTimeout(this.speechWatchdogTimer);
+      this.speechWatchdogTimer = null;
     }
   }
 
@@ -761,6 +775,7 @@ export class PinkTikkyVoiceEngine {
     this.isSpeaking = false;
     this.currentSpokenText = '';
     this.clearKeepAliveTimer();
+    this.clearSpeechWatchdogTimers();
     cancelActiveSpeechSynthesis();
     this.emitState();
   }
@@ -1291,6 +1306,7 @@ export class PinkTikkyVoiceEngine {
     this.clearSilenceTimer();
     this.clearResumeListeningTimer();
     this.clearKeepAliveTimer();
+    this.clearSpeechWatchdogTimers();
     this.transcriptBuffer = '';
     this.interimSegment = '';
     this.currentSpokenText = '';
@@ -1365,6 +1381,7 @@ export class PinkTikkyVoiceEngine {
     this.clearSilenceTimer();
     this.clearResumeListeningTimer();
     this.clearKeepAliveTimer();
+    this.clearSpeechWatchdogTimers();
 
     // On mobile phones, pause SpeechRecognition while TTS speaks so the phone speaker
     // and telephony voice mic never collide on the single mobile Audio HAL
@@ -1380,6 +1397,15 @@ export class PinkTikkyVoiceEngine {
           'pink-tikky-lip-pulse',
           { detail: { phase, intensity, rate } }
         )
+      );
+    };
+
+    const dispatchSpeechFeedback = (audioFailed: boolean) => {
+      if (typeof window === 'undefined') return;
+      window.dispatchEvent(
+        new CustomEvent<{ text: string; audioFailed: boolean }>('pink-tikky-speech-feedback', {
+          detail: { text: spokenText, audioFailed },
+        })
       );
     };
 
@@ -1408,11 +1434,13 @@ export class PinkTikkyVoiceEngine {
 
     const handleSpeechFinished = (hadError = false) => {
       if (generation !== this.speakGenerationId) return;
+      this.clearSpeechWatchdogTimers();
       this.isSpeaking = false;
       this.currentSpokenText = '';
       dispatchLipPulse('end', 0);
       this.emitState();
       if (hadError) {
+        dispatchSpeechFeedback(true);
         options?.onError?.();
       }
       resumeAfterSpeech();
@@ -1428,6 +1456,7 @@ export class PinkTikkyVoiceEngine {
       const synth = window.speechSynthesis;
       const latestSettings = pinkTikkyVoiceSettings.getSettings();
       if (latestSettings.isMuted && !options?.ignoreMute) {
+        this.clearSpeechWatchdogTimers();
         this.isSpeaking = false;
         this.currentSpokenText = '';
         this.emitState();
@@ -1447,8 +1476,8 @@ export class PinkTikkyVoiceEngine {
       const effectiveLang = normalizeVoiceLang(langOverride || latestSettings.lang || 'th-TH') || 'th-TH';
       const chosenVoice = availableVoices.length > 0 ? selectBestVoice(availableVoices, effectiveLang, 'female') : null;
 
-      // Cancel only if an utterance is actively speaking or queued (avoids stalling idle WebView queues)
-      if (synth.speaking || synth.pending) {
+      // Cancel ONLY when actively speaking (avoid cancelling a freshly queued silent warmup utterance on mobile WebView)
+      if (synth.speaking) {
         cancelActiveSpeechSynthesis();
       }
       if (synth.paused) {
@@ -1463,8 +1492,24 @@ export class PinkTikkyVoiceEngine {
       utterance.rate = clampFemaleSpeechRate(latestSettings.rate);
       utterance.pitch = clampFemaleSpeechPitch(latestSettings.pitch);
 
+      let speechStarted = false;
+      const maxSpeechMs = Math.max(9000, Math.min(45000, spokenText.length * 180));
+
       utterance.onstart = () => {
         if (generation !== this.speakGenerationId) return;
+        speechStarted = true;
+        if (this.speechStartWatchdogTimer !== null) {
+          clearTimeout(this.speechStartWatchdogTimer);
+          this.speechStartWatchdogTimer = null;
+        }
+        if (this.speechWatchdogTimer !== null) {
+          clearTimeout(this.speechWatchdogTimer);
+        }
+        this.speechWatchdogTimer = setTimeout(() => {
+          this.speechWatchdogTimer = null;
+          handleSpeechFinished(false);
+        }, maxSpeechMs);
+        dispatchSpeechFeedback(false);
         options?.onActualStart?.();
         dispatchLipPulse('start', 0.9, utterance.rate);
       };
@@ -1482,6 +1527,19 @@ export class PinkTikkyVoiceEngine {
         if (synth.paused) {
           synth.resume();
         }
+        // Watchdog for Android/Pi WebView where speechSynthesis silently drops utterances without firing onstart/onerror
+        this.speechStartWatchdogTimer = setTimeout(() => {
+          this.speechStartWatchdogTimer = null;
+          if (generation !== this.speakGenerationId) return;
+          if (!speechStarted && !synth.speaking) {
+            handleSpeechFinished(true);
+          } else if (!this.speechWatchdogTimer) {
+            this.speechWatchdogTimer = setTimeout(() => {
+              this.speechWatchdogTimer = null;
+              handleSpeechFinished(false);
+            }, maxSpeechMs);
+          }
+        }, 2200);
       } catch {
         handleSpeechFinished(true);
       }
@@ -1499,6 +1557,7 @@ export class PinkTikkyVoiceEngine {
         playbackRate: clampFemaleSpeechRate(settings.rate),
         onStart: () => {
           if (generation !== this.speakGenerationId) return;
+          dispatchSpeechFeedback(false);
           options?.onActualStart?.();
           dispatchLipPulse('start', 0.88, clampFemaleSpeechRate(settings.rate));
         },

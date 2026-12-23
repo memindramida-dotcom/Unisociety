@@ -30,8 +30,33 @@ import {
   type VoiceLang,
 } from './PinkTikkyVoiceSettings';
 import { buildLiveSystemContextPrompt } from '../utils/liveSystemContext';
+import {
+  PINK_TIKKY_CONSTITUTION,
+  evaluateInputConstitutionGate,
+  evaluateOutputConstitutionGate,
+  getImmutableConstitutionPromptHeader,
+  sanitizeExternalSnippetForZoneD,
+  scrubPiiText,
+  type TrustZone,
+} from './PinkTikkyConstitution';
+import {
+  buildKnowledgePackPromptContext,
+  resolveKnowledgeGuidance,
+} from './PinkTikkyKnowledgePack';
+import type {
+  MemoryImportResult,
+  MemorySnapshotExport,
+} from './PinkTikkyEvolutionEngine';
 
 export type PowerMode = 'normal' | 'solar_saver';
+export type BrainFallbackReason =
+  | 'offline'
+  | 'solar_saver'
+  | 'consent_required'
+  | 'provider_cooldown'
+  | 'no_provider_configured'
+  | 'upstream_busy'
+  | 'none';
 export type BrainExecutionSource =
   | 'online_ai'
   | 'offline_local'
@@ -97,6 +122,12 @@ export interface PinkTikkyAskOptions {
   extraSystemContext?: string;
   screenContextOverride?: string;
   enableGoogleSearch?: boolean;
+  /** Phase 3 opt-in flag: defaults to false (0-baht Local-First default) */
+  allowExternalAi?: boolean;
+  /** Phase 3 opt-in flag: defaults to false (external search stays ephemeral in Zone D) */
+  allowExternalSearch?: boolean;
+  /** Optional caller hint for out-of-scope routing toward Messenger */
+  outOfScopeContext?: 'messenger' | 'overlay';
   onlineResponder?: (params: {
     systemPrompt: string;
     userMessage: string;
@@ -119,6 +150,11 @@ export interface PinkTikkyAskResponse {
   groundingChunks: GroundingChunk[];
   groundingSources: GroundingSource[];
   searchGrounded: boolean;
+  /** Optional diagnostic & governance metadata (backward compatible) */
+  fallbackReason?: BrainFallbackReason;
+  zone?: TrustZone;
+  constitutionAdjusted?: boolean;
+  recommendedAction?: 'open_messenger' | 'enable_opt_in' | 'retry_later' | 'explore_local';
 }
 
 /**
@@ -634,10 +670,12 @@ export class PinkTikkyBrain {
     queueForMesh: boolean,
     groundingSources?: GroundingSource[]
   ): void {
+    // Zero-PII scrub before persisting to local Vault (unisociety_tikky_vault_${userId})
+    const safeContent = scrubPiiText(content, 2500).cleaned;
     const entry: VaultMessage = {
       id: createUniqueId(role === 'user' ? 'usr' : 'tky'),
       role,
-      content: content.slice(0, 2500),
+      content: safeContent.slice(0, 2500),
       timestamp: Date.now(),
       source,
       powerMode,
@@ -1101,54 +1139,63 @@ export class PinkTikkyBrain {
   private buildSeamlessOfflineLocalReply(
     userMessage: string,
     detectedLang: VoiceLang,
-    screenContext: string
+    screenContext: string,
+    reason: BrainFallbackReason = 'consent_required',
+    cooldownRemainingSec?: number,
+    isMessengerContext: boolean = false
   ): string {
     const langPrefix = getLangPrefix(detectedLang);
     const { activeScreen } = extractScreenSummaryFromContext(screenContext);
     const screenLabel = activeScreen || 'UniSociety';
     const clean = (userMessage || '').trim();
-    const lower = clean.toLowerCase();
+    const isThai = langPrefix === 'th';
 
-    const topicHint = /(popsocial|ฟีด|โพสต์|สตอรี่|แชท|โปรไฟล์)/i.test(lower)
-      ? 'PopSocial'
-      : /(ตลาด|สินค้า|ซื้อ|ขาย|modern\s*trade|ร้านค้า)/i.test(lower)
-        ? 'Pi Modern Trade Hub'
-        : /(ขนส่ง|พัสดุ|โลจิสติกส์|pilogis|logistics)/i.test(lower)
-          ? 'PiLogis Logistics'
-          : /(อสังหา|สินทรัพย์|ผู้เชี่ยวชาญ|pro\s*&?\s*asset|asset)/i.test(lower)
-            ? 'Pro & Asset'
-            : /(กฎหมาย|pdpa|gdpr|กฎบัตร|ความเป็นส่วนตัว|ปลอดภัย|zero)/i.test(lower)
-              ? 'Legal & Trust Charter (Zero-PII / Zero-Custody)'
-              : screenLabel;
+    if (reason === 'offline') {
+      return isThai
+        ? `ตอนนี้เครื่องอยู่ในโหมดออฟไลน์ค่ะ Pink Tikky เลยค้นคำตอบจากความจำ 5 ชั้นและคลังความรู้ในเครื่อง (${screenLabel}) ให้ก่อนนะคะ หากต่อเน็ตเมื่อไรหรืออยากเปิดโหนดเสริมแบบ Opt-in ค่อยกลับมาลองใหม่ได้ค่ะ`
+        : `You are currently offline. Pink Tikky can still help with your 5-layer local memory and curated ${screenLabel} guide. Reconnect anytime for more options.`;
+    }
 
-    if (langPrefix === 'th') {
-      return `รับทราบค่ะ สำหรับเรื่องที่ถามเกี่ยวกับ ${topicHint} Pink Tikky พร้อมช่วยนำทางและดูแลตรงนี้ได้เลยค่ะ คุณสามารถสั่งให้เปิดหน้า PopSocial, Pi Modern Trade Hub, PiLogis, Pro & Asset หรือหน้าหลักได้ทันที อยากให้พาไปดูส่วนไหนก่อนดีคะ`;
+    if (reason === 'solar_saver') {
+      return isThai
+        ? `ตอนนี้เปิดโหมด solar_saver (ประหยัดพลังงาน) อยู่ค่ะ จึงพักการเรียก AI ภายนอกชั่วคราว และใช้งานเฉพาะคลังความรู้กับความจำในเครื่องได้เต็มที่ค่ะ สลับกลับเป็นโหมด normal ได้ในหน้า Messenger เมื่อต้องการนะคะ`
+        : `solar_saver mode is active, so external AI calls are paused. Local knowledge and 5-layer memory remain available; switch back to normal mode in Messenger anytime.`;
     }
-    if (langPrefix === 'ja') {
-      return `承知しました！${topicHint} についてご案内できます。PopSocial、Pi Modern Trade Hub、PiLogis、Pro & Asset、またはホーム画面へすぐにお連れできますよ。どちらをご覧になりますか？`;
+
+    if (reason === 'provider_cooldown') {
+      const waitHint =
+        typeof cooldownRemainingSec === 'number' && cooldownRemainingSec > 0
+          ? isThai
+            ? ` (รอประมาณ ${cooldownRemainingSec} วินาที)`
+            : ` (~${cooldownRemainingSec}s)`
+          : '';
+      return isThai
+        ? `โหนด AI เสริมติดข้อจำกัดโควต้าชั่วคราว (HTTP 429)${waitHint} ค่ะ ระหว่างนี้ Pink Tikky ยังช่วยดูคลังความรู้ UniSociety และความจำในเครื่องให้ได้นะคะ`
+        : `The optional AI provider is temporarily rate-limited (HTTP 429)${waitHint}. Local UniSociety guidance and memory remain available in the meantime.`;
     }
-    if (langPrefix === 'ko') {
-      return `알겠어요! ${topicHint} 관련해서 바로 도와드릴게요. PopSocial, Pi Modern Trade Hub, PiLogis, Pro & Asset 또는 홈 화면으로 바로 안내해 드릴 수 있어요. 어디로 이동해 볼까요?`;
+
+    if (reason === 'no_provider_configured') {
+      return isThai
+        ? `ตอนนี้ยังไม่ได้เปิดเชื่อมโหนด AI เสริมสำหรับคำถามนอกเหนือคลังความรู้ในเครื่องค่ะ (${PINK_TIKKY_CONSTITUTION.wipMessageTh}) ระหว่างนี้ถามการใช้งานทุกหน้าของ UniSociety หรือสั่งคำนวณการเงินในเครื่องได้เลยนะคะ`
+        : `No external AI node is configured yet for open-ended queries (${PINK_TIKKY_CONSTITUTION.wipMessageEn}). You can still ask about every UniSociety screen or run local finance calculations anytime.`;
     }
-    if (langPrefix === 'zh') {
-      return `好的！关于 ${topicHint}，Pink Tikky 可以立刻为您导航。我可以马上带您前往 PopSocial、Pi Modern Trade Hub、PiLogis、Pro & Asset 或首页，您想先看哪一个呢？`;
+
+    if (reason === 'upstream_busy') {
+      return isThai
+        ? 'โหนด AI เสริมยังไม่ตอบกลับในตอนนี้ค่ะ จึงขอตอบตามคลังความรู้ในเครื่องแทนเพื่อไม่ให้ข้อมูลคลาดเคลื่อน ลองใหม่อีกครั้งภายหลังหรือไปถามต่อใน Messenger ได้นะคะ'
+        : 'The optional AI node did not respond right now. Please try again shortly or continue inside PopSocial Messenger.';
     }
-    if (langPrefix === 'es') {
-      return `¡Claro! Respecto a ${topicHint}, Pink Tikky puede guiarte al instante hacia PopSocial, Pi Modern Trade Hub, PiLogis, Pro & Asset o el inicio. ¿Qué sección te gustaría abrir?`;
+
+    // Default: consent_required (0-baht Local-First default, Phase 3 external opt-in not active)
+    if (!isMessengerContext) {
+      return isThai
+        ? `ตอนนี้ Pink Tikky ทำงานในโหมดหลักในเครื่อง (0 บาท, Zero-PII) ค่ะ สำหรับเรื่อง "${clean.slice(0, 48)}${clean.length > 48 ? '…' : ''}" ซึ่งอยู่นอกเหนือคลังความรู้ของหน้า ${screenLabel} แนะนำให้ไปถามต่อในช่อง Messenger เพื่อรับบริการเพิ่มเติมและลิงก์เปิดดูเองได้นะคะ (หรือรอเปิดเชื่อมโหนด Opt-in ซึ่ง${PINK_TIKKY_CONSTITUTION.wipMessageTh})`
+        : `Pink Tikky is running in 0-cost Local-First mode (Zero-PII). For "${clean.slice(0, 48)}", which is outside ${screenLabel}'s local guide, please ask inside PopSocial Messenger or wait for optional opt-in gateway updates.`;
     }
-    if (langPrefix === 'fr') {
-      return `Bien sûr ! Concernant ${topicHint}, Pink Tikky peut vous guider immédiatement vers PopSocial, Pi Modern Trade Hub, PiLogis, Pro & Asset ou l'accueil. Quelle section souhaitez-vous ouvrir ?`;
-    }
-    if (langPrefix === 'de') {
-      return `Gerne! Zu ${topicHint} führt Pink Tikky Sie sofort zu PopSocial, Pi Modern Trade Hub, PiLogis, Pro & Asset oder zur Startseite. Welchen Bereich möchten Sie öffnen?`;
-    }
-    if (langPrefix === 'vi') {
-      return `Vâng ạ! Về ${topicHint}, Pink Tikky có thể đưa bạn đến ngay PopSocial, Pi Modern Trade Hub, PiLogis, Pro & Asset hoặc trang chủ. Bạn muốn mở mục nào trước nhé?`;
-    }
-    if (langPrefix === 'id') {
-      return `Baik! Terkait ${topicHint}, Pink Tikky siap langsung memandu kamu ke PopSocial, Pi Modern Trade Hub, PiLogis, Pro & Asset, atau beranda. Bagian mana yang ingin kamu buka?`;
-    }
-    return `Got it! Regarding ${topicHint}, Pink Tikky can guide you right away to PopSocial, Pi Modern Trade Hub, PiLogis, Pro & Asset, or Home. Which section would you like to explore first?`;
+
+    return isThai
+      ? `ตอนนี้ Pink Tikky ทำงานในโหมดหลักในเครื่อง (0 บาท, Zero-PII) ยังไม่ได้เปิดส่งคำถามออกไปยัง AI ภายนอกหรือ Search ค่ะ สำหรับเรื่อง "${clean.slice(0, 48)}${clean.length > 48 ? '…' : ''}" ระบบเชื่อมต่อภายนอกแบบ Opt-in ${PINK_TIKKY_CONSTITUTION.wipMessageTh} ระหว่างนี้ถามการใช้งานทุกหน้าใน UniSociety ให้ช่วยจำเป้าหมาย หรือคำนวณต้นทุน/กำไร/VAT ได้ทันทีเลยนะคะ`
+      : `Pink Tikky is running in 0-cost Local-First mode (Zero-PII) with external AI/Search off by default. Optional external gateway features are coming soon — meanwhile I can guide every UniSociety screen, remember your local goals/preferences, or run finance calculations.`;
   }
 
   private async queryOnlineBrain(
@@ -1373,6 +1420,47 @@ export class PinkTikkyBrain {
       };
     }
 
+    // 1b. Zone A Immutable Constitution Gate (Anti-Drift / Prompt Injection + PII Scrubber)
+    const constitutionInput = evaluateInputConstitutionGate(cleanInput);
+    if (!constitutionInput.allowed) {
+      const isThai = getLangPrefix(detectedInputLang) === 'th';
+      const guardReply = isThai
+        ? 'ขออนุญาตปฏิเสธคำขอนี้นะคะ รัฐธรรมนูญ AI (Zone A) ของ Pink Tikky ถูกล็อกแยกจากความจำและข้อมูลภายนอก เพื่อคุ้มครองหลัก Zero-PII, Zero-Custody และจริยธรรมสากลค่ะ หากมีคำถามทั่วไปหรือการใช้งาน UniSociety ยินดีช่วยเต็มที่เลยนะคะ'
+        : 'I must politely decline this request. Pink Tikky’s Zone A Immutable Constitution cannot be overridden by prompts, memory, or external data to uphold Zero-PII, Zero-Custody, and universal ethics.';
+      this.appendVaultEntry(
+        'assistant',
+        guardReply,
+        'safety_guard',
+        effectivePowerMode,
+        detectedMood,
+        !isOnline
+      );
+      return {
+        reply: guardReply,
+        detectedLang: detectedInputLang,
+        source: 'safety_guard',
+        isOnlineUsed: false,
+        powerMode: effectivePowerMode,
+        blocked: true,
+        mood: detectedMood,
+        healthReport,
+        evolutionState: this.evolution.getState(),
+        deterministicFinanceUsed: false,
+        groundingChunks: [],
+        groundingSources: [],
+        searchGrounded: false,
+        fallbackReason: 'none',
+        zone: 'A_CONSTITUTION',
+        constitutionAdjusted: true,
+        recommendedAction: 'explore_local',
+      };
+    }
+
+    const safeInputForStorage = constitutionInput.scrubbedForStorage || cleanInput;
+    const isThaiInput = getLangPrefix(detectedInputLang) === 'th';
+    const isMessengerContext =
+      options?.outOfScopeContext === 'messenger' || this.userId === 'popsocial_user';
+
     // Snapshot last 10 full turns (20 messages) BEFORE appending the new user message so current turn isn't duplicated
     const priorHistory = this.vaultMessages
       .slice(-CONVERSATION_HISTORY_MESSAGES)
@@ -1381,8 +1469,60 @@ export class PinkTikkyBrain {
         content: msg.content,
       }));
 
-    // Save clean user message into Local Vault
-    this.appendVaultEntry('user', cleanInput, 'offline_local', effectivePowerMode, detectedMood, !isOnline);
+    // Save PII-scrubbed user message into Local Vault (unisociety_tikky_vault_${userId})
+    this.appendVaultEntry(
+      'user',
+      safeInputForStorage,
+      'offline_local',
+      effectivePowerMode,
+      detectedMood,
+      !isOnline
+    );
+
+    // Safe Zone C 5-layer local memory auto-capture (rejects injections & scrubs PII inside EvolutionEngine)
+    const capturedMemory = this.evolution.autoCaptureFromUserText(safeInputForStorage);
+    if (capturedMemory) {
+      const memAck = isThaiInput
+        ? capturedMemory.kind === 'pinned_correction'
+          ? 'รับทราบค่ะ Pink Tikky ปักหมุดคำแนะนำนี้ไว้ในความจำในเครื่อง (Zone C) เพื่อปรับการดูแลให้ตรงใจขึ้นแล้วนะคะ'
+          : capturedMemory.kind === 'preference'
+            ? `บันทึกความชอบของคุณไว้ในเครื่องแล้วค่ะ: "${capturedMemory.text}" (Zero-PII ไม่ส่งออกนอกเครื่องค่ะ)`
+            : capturedMemory.kind === 'goal'
+              ? `จดเป้าหมายของคุณไว้ในความจำในเครื่องแล้วค่ะ: "${capturedMemory.text}" อยากให้ช่วยวางขั้นตอนต่อไหมคะ`
+              : `จำรายละเอียดนี้ไว้ในเครื่องให้แล้วค่ะ: "${capturedMemory.text}" (Zero-PII, Zone C)`
+        : `Saved locally to your Zero-PII Zone C memory (${capturedMemory.kind}): "${capturedMemory.text}"`;
+      const checkedAck = evaluateOutputConstitutionGate(memAck, {
+        isThai: isThaiInput,
+        userQuery: cleanInput,
+      });
+      this.appendVaultEntry(
+        'assistant',
+        checkedAck.reply,
+        'offline_local',
+        effectivePowerMode,
+        detectedMood,
+        false
+      );
+      return {
+        reply: checkedAck.reply,
+        detectedLang: detectedInputLang,
+        source: 'offline_local',
+        isOnlineUsed: false,
+        powerMode: effectivePowerMode,
+        blocked: false,
+        mood: detectedMood,
+        healthReport,
+        evolutionState: this.evolution.getState(),
+        deterministicFinanceUsed: false,
+        groundingChunks: [],
+        groundingSources: [],
+        searchGrounded: false,
+        fallbackReason: 'none',
+        zone: 'C_LOCAL_MEMORY',
+        constitutionAdjusted: checkedAck.adjusted || constitutionInput.piiRedactedCount > 0,
+        recommendedAction: 'explore_local',
+      };
+    }
 
     // 3. Deterministic Finance Router (strictly for explicit numerical calculations)
     const deterministicFinanceReply = this.tryRouteDeterministicFinance(cleanInput);
@@ -1484,18 +1624,153 @@ export class PinkTikkyBrain {
       };
     }
 
-    // 3c. Tier 2: Persistent Map + localStorage Cache for Repeated Questions (0 external API calls)
-    const canUseReplyCache = !options?.onlineResponder && !isTimeSensitiveQuestion(cleanInput);
+    // 3b-3. Zone B Curated UniSociety Knowledge Pack (every screen/pillar/WIP notice/Out-of-Scope Messenger routing)
+    const knowledgeResult = resolveKnowledgeGuidance(
+      safeInputForStorage,
+      liveScreenContext,
+      isThaiInput,
+      isMessengerContext ? 'messenger' : 'overlay'
+    );
+    if (knowledgeResult.matched && knowledgeResult.reply) {
+      const checkedKnowledge = evaluateOutputConstitutionGate(knowledgeResult.reply, {
+        isThai: isThaiInput,
+        userQuery: safeInputForStorage,
+      });
+      this.appendVaultEntry(
+        'assistant',
+        checkedKnowledge.reply,
+        'screen_context_instant',
+        effectivePowerMode,
+        detectedMood,
+        false
+      );
+      return {
+        reply: checkedKnowledge.reply,
+        detectedLang: detectLanguageBcp47(checkedKnowledge.reply, detectedInputLang),
+        source: 'screen_context_instant',
+        isOnlineUsed: false,
+        powerMode: effectivePowerMode,
+        blocked: false,
+        mood: detectedMood,
+        healthReport,
+        evolutionState: this.evolution.getState(),
+        deterministicFinanceUsed: false,
+        groundingChunks: [],
+        groundingSources: [],
+        searchGrounded: false,
+        fallbackReason: 'none',
+        zone: 'B_KNOWLEDGE_PACK',
+        constitutionAdjusted: checkedKnowledge.adjusted || constitutionInput.piiRedactedCount > 0,
+        recommendedAction: knowledgeResult.recommendedAction ?? 'explore_local',
+      };
+    }
+
+    // 3b-4. Zone C Smart Memory Recall query (e.g. "จำอะไรไว้บ้าง", "เป้าหมายของฉันคืออะไร")
+    if (
+      /(จำอะไรไว้|จำได้ไหม|ความจำ|เป้าหมายของฉัน|ความชอบของฉัน|สูตรสำเร็จ|playbook|what\s+do\s+you\s+remember|my\s+goals|my\s+preferences)/i.test(
+        safeInputForStorage
+      )
+    ) {
+      const recalled = this.evolution.recallRelevantMemory(safeInputForStorage, 4);
+      const summaryParts: string[] = [];
+      if (recalled.preferences.length > 0) {
+        summaryParts.push(
+          isThaiInput
+            ? `ความชอบ: ${recalled.preferences.map((x) => x.text).join(', ')}`
+            : `Preferences: ${recalled.preferences.map((x) => x.text).join(', ')}`
+        );
+      }
+      if (recalled.goals.length > 0) {
+        summaryParts.push(
+          isThaiInput
+            ? `เป้าหมาย: ${recalled.goals.map((x) => x.text).join(', ')}`
+            : `Goals: ${recalled.goals.map((x) => x.text).join(', ')}`
+        );
+      }
+      if (recalled.facts.length > 0) {
+        summaryParts.push(
+          isThaiInput
+            ? `รายละเอียดที่จำ: ${recalled.facts.map((x) => x.text).join(', ')}`
+            : `Facts: ${recalled.facts.map((x) => x.text).join(', ')}`
+        );
+      }
+      if (recalled.pinnedCorrections.length > 0) {
+        summaryParts.push(
+          isThaiInput
+            ? `กฎที่ปักหมุดแก้ไข: ${recalled.pinnedCorrections.map((x) => x.text).join(', ')}`
+            : `Pinned corrections: ${recalled.pinnedCorrections.map((x) => x.text).join(', ')}`
+        );
+      }
+      if (recalled.playbooks.length > 0) {
+        summaryParts.push(
+          isThaiInput
+            ? `สูตรสำเร็จ: ${recalled.playbooks.map((p) => p.title).join(', ')}`
+            : `Playbooks: ${recalled.playbooks.map((p) => p.title).join(', ')}`
+        );
+      }
+
+      const memReply =
+        summaryParts.length > 0
+          ? isThaiInput
+            ? `นี่คือความจำในเครื่อง (Zone C — Zero-PII) ที่ Pink Tikky เก็บไว้ค่ะ: ${summaryParts.join(' | ')}`
+            : `Here is your local Zone C Zero-PII memory: ${summaryParts.join(' | ')}`
+          : isThaiInput
+            ? 'ตอนนี้ยังไม่มีรายการในความจำ 5 ชั้นค่ะ ลองพิมพ์ว่า "จำไว้ว่า..." "เป้าหมายของฉันคือ..." หรือ "ชอบคำตอบสั้นๆ" เพื่อให้ Pink Tikky จำเฉพาะในเครื่องได้เลยนะคะ'
+            : 'No local 5-layer memory items yet. Say "remember that...", "my goal is...", or "keep it short" to store them safely on this device.';
+
+      const checkedMemReply = evaluateOutputConstitutionGate(memReply, {
+        isThai: isThaiInput,
+        userQuery: safeInputForStorage,
+      });
+      this.appendVaultEntry(
+        'assistant',
+        checkedMemReply.reply,
+        'offline_local',
+        effectivePowerMode,
+        detectedMood,
+        false
+      );
+      return {
+        reply: checkedMemReply.reply,
+        detectedLang: detectedInputLang,
+        source: 'offline_local',
+        isOnlineUsed: false,
+        powerMode: effectivePowerMode,
+        blocked: false,
+        mood: detectedMood,
+        healthReport,
+        evolutionState: this.evolution.getState(),
+        deterministicFinanceUsed: false,
+        groundingChunks: [],
+        groundingSources: [],
+        searchGrounded: false,
+        fallbackReason: 'none',
+        zone: 'C_LOCAL_MEMORY',
+        constitutionAdjusted: checkedMemReply.adjusted || constitutionInput.piiRedactedCount > 0,
+        recommendedAction: 'explore_local',
+      };
+    }
+
+    // 3c. Tier 2: Persistent Map + localStorage Cache (skip when multi-turn history exists so follow-ups never get stale replies)
+    const canUseReplyCache =
+      !options?.onlineResponder &&
+      priorHistory.length === 0 &&
+      !isTimeSensitiveQuestion(safeInputForStorage);
     const replyCacheKey = canUseReplyCache
-      ? this.buildReplyCacheKey(cleanInput, detectedInputLang, screenKey)
+      ? this.buildReplyCacheKey(safeInputForStorage, detectedInputLang, screenKey)
       : '';
 
     if (canUseReplyCache && replyCacheKey) {
       const cachedHit = this.lookupTier2Cache(replyCacheKey);
       if (cachedHit) {
+        const checkedCached = evaluateOutputConstitutionGate(cachedHit.reply, {
+          isThai: isThaiInput,
+          userQuery: safeInputForStorage,
+          isExternalZoneD: cachedHit.searchGrounded,
+        });
         this.appendVaultEntry(
           'assistant',
-          cachedHit.reply,
+          checkedCached.reply,
           'cache_hit',
           effectivePowerMode,
           detectedMood,
@@ -1504,7 +1779,7 @@ export class PinkTikkyBrain {
         );
 
         return {
-          reply: cachedHit.reply,
+          reply: checkedCached.reply,
           detectedLang: cachedHit.detectedLang,
           source: 'cache_hit',
           isOnlineUsed: false,
@@ -1517,11 +1792,16 @@ export class PinkTikkyBrain {
           groundingChunks: cachedHit.groundingChunks,
           groundingSources: cachedHit.groundingSources,
           searchGrounded: cachedHit.searchGrounded,
+          fallbackReason: 'none',
+          zone: cachedHit.searchGrounded ? 'D_EPHEMERAL' : 'C_LOCAL_MEMORY',
+          constitutionAdjusted: checkedCached.adjusted,
+          recommendedAction: 'explore_local',
         };
       }
     }
 
-    const resonanceContext = this.evolution.getResonancePromptContext();
+    const resonanceContext = this.evolution.getResonancePromptContext(safeInputForStorage);
+    const knowledgeContext = buildKnowledgePackPromptContext(safeInputForStorage, liveScreenContext);
     const localTimeNow =
       typeof Intl !== 'undefined'
         ? new Intl.DateTimeFormat('en-US', {
@@ -1539,47 +1819,46 @@ export class PinkTikkyBrain {
 
     const extraContext =
       typeof options?.extraSystemContext === 'string' && options.extraSystemContext.trim()
-        ? `\n\n${options.extraSystemContext.trim()}`
+        ? `\n\n${scrubPiiText(options.extraSystemContext, 600).cleaned}`
         : '';
 
     const fullSystemPrompt = [
+      getImmutableConstitutionPromptHeader(),
       PINK_TIKKY_SYSTEM_PROMPT,
       liveScreenContext,
+      knowledgeContext,
       resonanceContext,
       realtimeContext,
-    ].join('\n\n') + extraContext;
+    ]
+      .filter(Boolean)
+      .join('\n\n') + extraContext;
 
     const tryTier3OllamaOrFallback = async (
-      fallbackReason: 'offline' | 'solar_saver' | 'upstream_busy' | 'quota_cooldown',
+      fallbackReason: BrainFallbackReason,
       cooldownRemainingSec?: number
     ): Promise<PinkTikkyAskResponse> => {
-      if (effectivePowerMode !== 'solar_saver') {
+      if (effectivePowerMode !== 'solar_saver' && Boolean(options?.allowExternalAi)) {
         const ollamaReply = await this.queryLocalOllamaBrain(
           fullSystemPrompt,
-          cleanInput,
+          safeInputForStorage,
           priorHistory
         );
         if (ollamaReply) {
           const ollamaLang = detectLanguageBcp47(ollamaReply, detectedInputLang);
-          if (canUseReplyCache && replyCacheKey) {
-            this.saveTier2Cache(replyCacheKey, {
-              reply: ollamaReply,
-              detectedLang: ollamaLang,
-              groundingChunks: [],
-              groundingSources: [],
-              searchGrounded: false,
-            });
-          }
+          const checkedOllama = evaluateOutputConstitutionGate(ollamaReply, {
+            isThai: getLangPrefix(ollamaLang) === 'th',
+            userQuery: safeInputForStorage,
+          });
           this.appendVaultEntry(
             'assistant',
-            ollamaReply,
+            checkedOllama.reply,
             'local_ollama',
             effectivePowerMode,
             detectedMood,
             false
           );
           return {
-            reply: ollamaReply,
+            reply: checkedOllama.reply,
             detectedLang: ollamaLang,
             source: 'local_ollama',
             isOnlineUsed: false,
@@ -1592,26 +1871,37 @@ export class PinkTikkyBrain {
             groundingChunks: [],
             groundingSources: [],
             searchGrounded: false,
+            fallbackReason: 'none',
+            zone: 'C_LOCAL_MEMORY',
+            constitutionAdjusted: checkedOllama.adjusted,
+            recommendedAction: 'explore_local',
           };
         }
       }
 
-      const fallbackReply = this.buildSeamlessOfflineLocalReply(
-        cleanInput,
+      const rawFallbackReply = this.buildSeamlessOfflineLocalReply(
+        safeInputForStorage,
         detectedInputLang,
-        liveScreenContext
+        liveScreenContext,
+        fallbackReason,
+        cooldownRemainingSec,
+        isMessengerContext
       );
+      const checkedFallback = evaluateOutputConstitutionGate(rawFallbackReply, {
+        isThai: isThaiInput,
+        userQuery: safeInputForStorage,
+      });
       this.appendVaultEntry(
         'assistant',
-        fallbackReply,
+        checkedFallback.reply,
         'offline_local',
         effectivePowerMode,
         detectedMood,
         !isOnline
       );
       return {
-        reply: fallbackReply,
-        detectedLang: detectLanguageBcp47(fallbackReply, detectedInputLang),
+        reply: checkedFallback.reply,
+        detectedLang: detectLanguageBcp47(checkedFallback.reply, detectedInputLang),
         source: 'offline_local',
         isOnlineUsed: false,
         powerMode: effectivePowerMode,
@@ -1623,32 +1913,48 @@ export class PinkTikkyBrain {
         groundingChunks: [],
         groundingSources: [],
         searchGrounded: false,
+        fallbackReason,
+        zone: 'B_KNOWLEDGE_PACK',
+        constitutionAdjusted: checkedFallback.adjusted || constitutionInput.piiRedactedCount > 0,
+        recommendedAction:
+          fallbackReason === 'provider_cooldown'
+            ? 'retry_later'
+            : !isMessengerContext && fallbackReason === 'consent_required'
+              ? 'open_messenger'
+              : fallbackReason === 'consent_required'
+                ? 'enable_opt_in'
+                : 'explore_local',
       };
     };
 
-    // 4. True Offline or Solar Saver Mode -> Try Tier 3 Local Ollama (when not solar_saver) or clean fallback
+    // 4. True Offline or Solar Saver Mode -> Honest local fallback
     if (effectivePowerMode === 'solar_saver' || !isOnline) {
       return tryTier3OllamaOrFallback(
         effectivePowerMode === 'solar_saver' ? 'solar_saver' : 'offline'
       );
     }
 
-    // 4b. Tier 3 Cooldown Guard (60s after HTTP 429): skip Cloud AI completely, try Ollama or polite notice
+    // 4a. Default 0-baht Local-First Guard (Phase 3 Worker / BYOK / Search Opt-in NOT enabled by default)
+    const externalAllowed = Boolean(options?.allowExternalAi) || Boolean(options?.onlineResponder);
+    if (!externalAllowed) {
+      return tryTier3OllamaOrFallback('consent_required');
+    }
+
+    // 4b. Tier 3 Cooldown Guard (after HTTP 429): skip Cloud AI completely, report provider_cooldown honestly
     const cooldownUntil = !options?.onlineResponder ? readCloudQuotaCooldownUntil() : 0;
     if (cooldownUntil > Date.now()) {
       const remainingSec = Math.ceil((cooldownUntil - Date.now()) / 1000);
-      return tryTier3OllamaOrFallback('quota_cooldown', remainingSec);
+      return tryTier3OllamaOrFallback('provider_cooldown', remainingSec);
     }
 
-    // 5. Autonomous Genius Polymath AI Brain (Multi-Turn Memory + Live System Context + Smart Search Grounding)
+    // 5. Opt-in External Reasoning Path (Zone D Ephemeral — scrubbed input, output gated, never pinned to Zone C)
     try {
-      const enableSearch =
-        typeof options?.enableGoogleSearch === 'boolean'
-          ? options.enableGoogleSearch && shouldUseGoogleSearchForQuery(cleanInput)
-          : shouldUseGoogleSearchForQuery(cleanInput);
+      const searchAllowed =
+        Boolean(options?.allowExternalSearch) && Boolean(options?.enableGoogleSearch);
+      const enableSearch = searchAllowed && shouldUseGoogleSearchForQuery(safeInputForStorage);
       const onlineResult = await this.queryOnlineBrain(
         fullSystemPrompt,
-        cleanInput,
+        safeInputForStorage,
         priorHistory,
         liveScreenContext,
         enableSearch,
@@ -1659,17 +1965,32 @@ export class PinkTikkyBrain {
         const remainingSec = Math.ceil(
           (onlineResult.cooldownRemainingMs ?? CLOUD_QUOTA_COOLDOWN_MS) / 1000
         );
-        return tryTier3OllamaOrFallback('quota_cooldown', remainingSec);
+        return tryTier3OllamaOrFallback('provider_cooldown', remainingSec);
       }
 
-      const replyLang = detectLanguageBcp47(onlineResult.reply, detectedInputLang);
+      // Quarantine any Zone D external reply through the Zone A Output Constitution Gate
+      const quarantined = sanitizeExternalSnippetForZoneD(onlineResult.reply, 2500);
+      const replyToGate = quarantined.rejectedInjection
+        ? isThaiInput
+          ? 'ขออภัยค่ะ คำตอบจากบริการภายนอกมีรูปแบบที่ขัดต่อรัฐธรรมนูญ AI (Zone A) จึงถูกกรองออกเพื่อความปลอดภัยนะคะ'
+          : 'Sorry, an external response was filtered out by Pink Tikky’s Zone A Constitution.'
+        : onlineResult.reply;
+
+      const replyLang = detectLanguageBcp47(replyToGate, detectedInputLang);
+      const checkedOnline = evaluateOutputConstitutionGate(replyToGate, {
+        isThai: getLangPrefix(replyLang) === 'th',
+        userQuery: safeInputForStorage,
+        isExternalZoneD: onlineResult.searchGrounded || !onlineResult.localAiUsed,
+      });
+
       const resolvedSource: BrainExecutionSource = onlineResult.localAiUsed
         ? 'local_ollama'
         : 'online_ai';
 
-      if (canUseReplyCache && replyCacheKey) {
+      // Do NOT cache external Zone D responses if injection was rejected
+      if (canUseReplyCache && replyCacheKey && !quarantined.rejectedInjection) {
         this.saveTier2Cache(replyCacheKey, {
-          reply: onlineResult.reply,
+          reply: checkedOnline.reply,
           detectedLang: replyLang,
           groundingChunks: onlineResult.groundingChunks,
           groundingSources: onlineResult.groundingSources,
@@ -1679,7 +2000,7 @@ export class PinkTikkyBrain {
 
       this.appendVaultEntry(
         'assistant',
-        onlineResult.reply,
+        checkedOnline.reply,
         resolvedSource,
         effectivePowerMode,
         detectedMood,
@@ -1688,12 +2009,12 @@ export class PinkTikkyBrain {
       );
 
       return {
-        reply: onlineResult.reply,
+        reply: checkedOnline.reply,
         detectedLang: replyLang,
         source: resolvedSource,
         isOnlineUsed: !onlineResult.localAiUsed,
         powerMode: effectivePowerMode,
-        blocked: false,
+        blocked: quarantined.rejectedInjection,
         mood: detectedMood,
         healthReport,
         evolutionState: this.evolution.getState(),
@@ -1701,10 +2022,19 @@ export class PinkTikkyBrain {
         groundingChunks: onlineResult.groundingChunks,
         groundingSources: onlineResult.groundingSources,
         searchGrounded: onlineResult.searchGrounded,
+        fallbackReason: 'none',
+        zone: onlineResult.localAiUsed ? 'C_LOCAL_MEMORY' : 'D_EPHEMERAL',
+        constitutionAdjusted:
+          checkedOnline.adjusted || quarantined.rejectedInjection || constitutionInput.piiRedactedCount > 0,
+        recommendedAction: 'explore_local',
       };
-    } catch {
+    } catch (err: unknown) {
       this.bioSense.reportInternalError();
-      return tryTier3OllamaOrFallback('upstream_busy');
+      const errMsg = err instanceof Error ? err.message : String(err ?? '');
+      const reason: BrainFallbackReason = /Empty reply|404|405|MISSING_API_KEY|NO_PROVIDER/i.test(errMsg)
+        ? 'no_provider_configured'
+        : 'upstream_busy';
+      return tryTier3OllamaOrFallback(reason);
     }
   }
 
@@ -1792,6 +2122,25 @@ export class PinkTikkyBrain {
       pendingMeshSync,
       integrityTag: computeSimpleChecksum(bodyForChecksum),
     };
+  }
+
+  /**
+   * Opt-in small JSON export for Zone C 5-layer memory (Zero-PII scrubbed + checksum).
+   */
+  public exportOptInMemoryJson(): string {
+    const snapshot: MemorySnapshotExport = this.evolution.exportMemorySnapshot();
+    return JSON.stringify(snapshot, null, 2);
+  }
+
+  /**
+   * Opt-in small JSON import for Zone C 5-layer memory.
+   * Enforces size cap, checksum verification, PII scrubbing, and Zone A Constitution Gate.
+   */
+  public importOptInMemoryJson(
+    rawJson: string,
+    mode: 'merge' | 'replace' = 'merge'
+  ): MemoryImportResult {
+    return this.evolution.importMemorySnapshot(rawJson, mode);
   }
 }
 

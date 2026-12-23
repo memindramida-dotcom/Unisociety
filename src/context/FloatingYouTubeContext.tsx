@@ -101,10 +101,10 @@ export const FloatingYouTubeProvider: React.FC<{ children: React.ReactNode }> = 
         const origin = new URL(currentUrl).origin;
         if (YOUTUBE_ALLOWED_ORIGINS.has(origin)) return origin;
       } catch {
-        // Fall through to default nocookie origin
+        // Fall through to standard YouTube origin
       }
     }
-    return 'https://www.youtube-nocookie.com';
+    return 'https://www.youtube.com';
   }, []);
 
   const sendYouTubeCommand = useCallback(

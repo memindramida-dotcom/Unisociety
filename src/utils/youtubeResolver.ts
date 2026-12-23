@@ -185,9 +185,10 @@ export const buildYouTubeEmbedUrl = (
   ) {
     params.set('origin', window.location.origin);
   }
-  const host = options?.useStandardHost
-    ? 'https://www.youtube.com'
-    : 'https://www.youtube-nocookie.com';
+  const host =
+    options?.useStandardHost === false
+      ? 'https://www.youtube-nocookie.com'
+      : 'https://www.youtube.com';
   return `${host}/embed/${safeId}?${params.toString()}`;
 };
 
@@ -226,6 +227,12 @@ export const getCachedYouTubeVideoId = (
  * 3. Queries `/api/youtube-resolve` (which verifies embeddability via YouTube oEmbed).
  * 4. Always returns a safe `watchUrl` fallback if no embeddable video exists.
  */
+export const isSafePlayableAudioUrl = (url?: string | null): boolean => {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  return /^https?:\/\/[^\s"'<>]+$/i.test(trimmed);
+};
+
 export const resolveTrackYouTubeVideoId = async (
   track: Pick<StoryMusicTrack, 'title' | 'artist' | 'youtubeUrl' | 'youtubeVideoId' | 'licenseUrl'>
 ): Promise<YouTubeResolutionResult> => {
@@ -289,7 +296,7 @@ export const resolveTrackYouTubeVideoId = async (
       embedUrl: null,
       errorCode: 'NO_DIRECT_VIDEO_ID',
       errorMessage:
-        'เพลงนี้ยังไม่มีรหัสวิดีโอ YouTube โดยตรงสำหรับการฝังเล่นในแอป (NO_DIRECT_VIDEO_ID) กรุณากดเปิดฟังบน YouTube ค่ะ',
+        'เพลงนี้ยังไม่มีรหัสวิดีโอ YouTube โดยตรงสำหรับฝังในแอป (NO_DIRECT_VIDEO_ID) หากไม่มีไฟล์เสียงในตัวสามารถเปิดฟังบน YouTube ได้ค่ะ',
     };
   }
 

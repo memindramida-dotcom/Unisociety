@@ -964,13 +964,31 @@ export const PinkTikkyAnchor: React.FC<PinkTikkyAnchorProps> = ({
     }
 
     const activeSpeechLocale = resolveDynamicSpeechLang(langMeta.speechLocale);
-    if (!voice.isSupported()) return;
+    const isTh = activeSpeechLocale.toLowerCase().startsWith('th');
+    const tapGreeting = isTh
+      ? 'สวัสดีค่ะ พิงค์ ทิกกี้พร้อมช่วยแล้วค่ะ แตะเลือกเมนูหรือพิมพ์คุยกับพิงค์ได้เลยนะคะ'
+      : 'Hi! Pink Tikky is ready to help. Tap a shortcut or type to chat with me!';
+
+    const triggerVoiceWaveFallback = () => {
+      triggerTemporaryPose('wave', 2200);
+      voice.speak(tapGreeting, activeSpeechLocale, {
+        ignoreMute: true,
+        suppressKeepAlive: true,
+      });
+    };
+
+    if (!voice.isSupported()) {
+      triggerVoiceWaveFallback();
+      return;
+    }
 
     voice.setLanguage(activeSpeechLocale);
     const started = voice.startManualMic({ handsFreeMode: true, proactiveKeepAlive: true });
     if (started) {
       setMicActive(true);
       triggerTemporaryPose('wave', 1800);
+    } else {
+      triggerVoiceWaveFallback();
     }
   }, [langMeta.speechLocale, micActive, triggerTemporaryPose]);
 

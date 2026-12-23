@@ -337,8 +337,12 @@ export interface SupabasePostsPage {
 export interface SupabaseReadOptions {
   /** Only allow network fetch on explicit user action (login / manual refresh). Defaults to false to protect Guest loads. */
   allowNetwork?: boolean;
-  /** Bypass standard 5-minute cache TTL (still respects 15-second hard rate-limit floor). */
+  /** Bypass standard cache TTL (still respects 15-second hard rate-limit floor unless bypassRateLimit is true). */
   forceRefresh?: boolean;
+  /** Bypass in-memory rate-limit floor strictly for explicit login state transitions (e.g. Guest -> Pi/Google login). */
+  bypassRateLimit?: boolean;
+  /** Optional per-query cache TTL override in milliseconds. */
+  cacheTtlMs?: number;
   /** Optional active user UID so private (`only-me` / `private`) posts are visible strictly to their author. */
   viewerUserId?: string | null;
   /** Optional confirmed accepted friend UIDs so `friends` / `followers` posts are visible to accepted friends. */
@@ -426,11 +430,16 @@ async function runCachedRateLimitedResult<T>(
 ): Promise<SupabaseResult<T>> {
   const allowNetwork = Boolean(options?.allowNetwork);
   const forceRefresh = Boolean(options?.forceRefresh);
+  const bypassRateLimit = Boolean(options?.bypassRateLimit);
+  const cacheTtlMs =
+    typeof options?.cacheTtlMs === 'number' && options.cacheTtlMs > 0
+      ? options.cacheTtlMs
+      : DEFAULT_CACHE_TTL_MS;
 
   // 1. Always serve fresh Local-First cache unless manual forceRefresh is requested.
   //    Never let a stale/empty [] cache block an explicit network read when not rate-limited.
   if (!forceRefresh) {
-    const fresh = readCache<T>(cacheKey);
+    const fresh = readCache<T>(cacheKey, cacheTtlMs);
     const isEmptyArrayCache = Array.isArray(fresh) && fresh.length === 0;
     if (fresh !== null && !(isEmptyArrayCache && allowNetwork && !isRateLimited(cacheKey, false))) {
       return { ok: true, data: fresh, error: null };
@@ -449,7 +458,7 @@ async function runCachedRateLimitedResult<T>(
   }
 
   // 3. Hard Rate-Limit Guard (protects Supabase Free Tier from burst queries)
-  if (isRateLimited(cacheKey, forceRefresh)) {
+  if (!bypassRateLimit && isRateLimited(cacheKey, forceRefresh)) {
     const stale = readStaleCache<T>(cacheKey);
     return {
       ok: true,
@@ -517,7 +526,7 @@ function filterPostsByPrivacy(
     (friendIds ?? []).filter((id) => isRealAccountUid(id)).map((id) => id.trim())
   );
   return rows.filter((row) => {
-    const p = (row.privacy ?? '').trim().toLowerCase();
+    const p = (row.privacy ?? 'public').trim().toLowerCase() || 'public';
     if (strictPublicOnly) {
       return p === 'public';
     }
@@ -915,7 +924,7 @@ export async function fetchSupabasePosts(
  */
 export async function fetchSupabasePublicDiscoveryPosts(
   limitCount = 25,
-  options?: Pick<SupabaseReadOptions, 'forceRefresh' | 'cursor' | 'blockedIds'> & {
+  options?: Pick<SupabaseReadOptions, 'forceRefresh' | 'bypassRateLimit' | 'cursor' | 'blockedIds'> & {
     notInterestedIds?: ReadonlyArray<string>;
   }
 ): Promise<SupabaseResult<SupabasePostRecord[]> & { rateLimited?: boolean }> {
@@ -924,7 +933,10 @@ export async function fetchSupabasePublicDiscoveryPosts(
   const cacheKey = normalizedCursor
     ? `posts:public-only:${safeLimit}:${normalizedCursor.createdAt}:${normalizedCursor.id}`
     : `posts:public-only:${safeLimit}`;
-  const rateLimited = Boolean(options?.forceRefresh) && isRateLimited(cacheKey, true);
+  const rateLimited =
+    Boolean(options?.forceRefresh) &&
+    !options?.bypassRateLimit &&
+    isRateLimited(cacheKey, true);
 
   const result = await runCachedRateLimitedResult<SupabasePostRecord[]>(
     cacheKey,
@@ -932,6 +944,8 @@ export async function fetchSupabasePublicDiscoveryPosts(
     {
       allowNetwork: true,
       forceRefresh: options?.forceRefresh,
+      bypassRateLimit: options?.bypassRateLimit,
+      cacheTtlMs: 90 * 1000,
     },
     async () => {
       if (!supabase) {
@@ -940,7 +954,7 @@ export async function fetchSupabasePublicDiscoveryPosts(
       let query = supabase
         .from('posts')
         .select('id, author_id, author_name, author_avatar_url, content, media_urls, privacy, created_at')
-        .eq('privacy', 'public')
+        .or('privacy.eq.public,privacy.is.null')
         .order('created_at', { ascending: false })
         .order('id', { ascending: false })
         .limit(safeLimit);
@@ -991,7 +1005,10 @@ export async function fetchSupabasePublicDiscoveryPosts(
  */
 export async function fetchSupabaseFriendAndOwnPosts(
   limitCount = 25,
-  options?: Pick<SupabaseReadOptions, 'allowNetwork' | 'forceRefresh' | 'viewerUserId' | 'friendIds' | 'blockedIds' | 'cursor'>
+  options?: Pick<
+    SupabaseReadOptions,
+    'allowNetwork' | 'forceRefresh' | 'bypassRateLimit' | 'viewerUserId' | 'friendIds' | 'blockedIds' | 'cursor'
+  >
 ): Promise<SupabaseResult<SupabasePostRecord[]>> {
   const viewerId = isRealAccountUid(options?.viewerUserId) ? options!.viewerUserId.trim() : null;
   if (!viewerId) {
@@ -1019,6 +1036,7 @@ export async function fetchSupabaseFriendAndOwnPosts(
     {
       allowNetwork: options?.allowNetwork,
       forceRefresh: options?.forceRefresh,
+      bypassRateLimit: options?.bypassRateLimit,
     },
     async () => {
       if (!supabase) {

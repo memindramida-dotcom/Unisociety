@@ -59,6 +59,10 @@ import type {
   SystemAlbumEngagement,
 } from '../../types/feed';
 import type { PopSocialRouteId, UserIdentity } from '../../types/popsocial';
+import {
+  enqueuePendingSupabasePost,
+  isNonRetryableSupabaseError,
+} from '../../utils/supabasePostOutbox';
 import { FeedPersonAvatar, FeedPostSceneArtwork } from '../feed/FeedArtwork';
 import { FeedMediaGallery } from '../feed/FeedMediaGallery';
 import { AutoPostLinkPreview } from '../feed/LinkPreviewCard';
@@ -1040,30 +1044,39 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
     }
   };
 
-  const handleSyncProfilePostsFromSupabase = async () => {
-    if (!isSignedInAccount || sbPostsSyncing) return;
+  const handleSyncProfilePostsFromSupabase = async (options?: {
+    silent?: boolean;
+    forceRefresh?: boolean;
+    bypassRateLimit?: boolean;
+  }) => {
+    if (sbPostsSyncing) return;
+    const isSilent = Boolean(options?.silent);
     if (!isSupabaseConfigured()) {
       const msg = 'ยังไม่ได้ตั้งค่าตัวแปรเชื่อมต่อ Supabase (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY)';
       setSbPostsErrorBanner(msg);
-      showNotice(msg, 4500);
+      if (!isSilent) showNotice(msg, 4500);
       return;
     }
     setSbPostsSyncing(true);
     setSbPostsErrorBanner(null);
     try {
-      const viewerUid = isRealAccountUid(resolvedAccountUid) ? resolvedAccountUid : null;
+      const viewerUid =
+        isSignedInAccount && isRealAccountUid(resolvedAccountUid) ? resolvedAccountUid : null;
       const friendIds = getAcceptedFriendIdsFromRows(sbFriendships, viewerUid);
+      const shouldForce = options?.forceRefresh ?? !isSilent;
 
-      // Stage 1: Fetch strictly public posts first
+      // Stage 1: Fetch public posts first (Cache-First for Guests, fresh when signed in or manual refresh)
       const publicRes = await fetchSupabasePublicDiscoveryPosts(25, {
-        forceRefresh: true,
+        forceRefresh: shouldForce,
+        bypassRateLimit: options?.bypassRateLimit ?? !isSilent,
         blockedIds: localBlockedIds,
       });
-      // Stage 2: Fetch own/confirmed-friends posts separately
+      // Stage 2: Fetch own/confirmed-friends posts separately (signed-in only)
       const scopedRes = viewerUid
         ? await fetchSupabaseFriendAndOwnPosts(25, {
             allowNetwork: true,
-            forceRefresh: true,
+            forceRefresh: shouldForce,
+            bypassRateLimit: options?.bypassRateLimit ?? !isSilent,
             viewerUserId: viewerUid,
             friendIds,
             blockedIds: localBlockedIds,
@@ -1073,7 +1086,7 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
       if (!publicRes.ok && publicRes.error && !scopedRes.data.length) {
         const detail = formatSupabaseError(publicRes.error);
         setSbPostsErrorBanner(`ซิงก์โพสต์ไม่สำเร็จ (${detail})`);
-        showNotice(`ซิงก์โพสต์ไม่สำเร็จ (${detail})`, 5200);
+        if (!isSilent) showNotice(`ซิงก์โพสต์ไม่สำเร็จ (${detail})`, 5200);
         return;
       }
       if (!scopedRes.ok && scopedRes.error) {
@@ -1085,7 +1098,7 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
 
       const combinedRows = [...publicRes.data, ...scopedRes.data];
       if (combinedRows.length === 0) {
-        showNotice('ยังไม่มีโพสต์เพิ่มเติมบนคลาวด์ค่ะ');
+        if (!isSilent) showNotice('ยังไม่มีโพสต์เพิ่มเติมบนคลาวด์ค่ะ');
         return;
       }
       let added = 0;
@@ -1148,7 +1161,8 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
             sharesCount: 0,
             comments: [],
             origin: 'feed',
-            publishedToFeed: rawPrivacy === 'public',
+            publishedToFeed:
+              rawPrivacy !== 'only-me' && rawPrivacy !== 'private' && rawPrivacy !== 'draft',
           });
         }
         added = incoming.length;
@@ -1194,11 +1208,43 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
           );
         });
       }
-      showNotice(added > 0 ? `ซิงก์โพสต์ข้ามเครื่องแล้ว ${added} รายการ ✨` : 'โพสต์เป็นข้อมูลล่าสุดแล้วค่ะ');
+      if (!isSilent) {
+        showNotice(added > 0 ? `ซิงก์โพสต์ข้ามเครื่องแล้ว ${added} รายการ ✨` : 'โพสต์เป็นข้อมูลล่าสุดแล้วค่ะ');
+      }
     } finally {
       setSbPostsSyncing(false);
     }
   };
+
+  // Auto-sync cross-device posts when opening or switching profile (or after Pi/account sign-in)
+  const lastProfileAutoSyncSigRef = useRef<string>('');
+  useEffect(() => {
+    const sig = `${isSignedInAccount ? '1' : '0'}:${resolvedAccountUid || 'guest'}:${isViewingOwnProfile ? 'own' : activeProfileName}`;
+    if (lastProfileAutoSyncSigRef.current === sig) return;
+    lastProfileAutoSyncSigRef.current = sig;
+    void handleSyncProfilePostsFromSupabase({
+      silent: true,
+      forceRefresh: isSignedInAccount,
+      bypassRateLimit: isSignedInAccount,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isSignedInAccount, resolvedAccountUid, isViewingOwnProfile, activeProfileName]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void handleSyncProfilePostsFromSupabase({
+          silent: true,
+          forceRefresh: false,
+          bypassRateLimit: false,
+        });
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isSignedInAccount, resolvedAccountUid]);
 
   // Friends list (excludes self if viewing another creator)
   const visibleFriendsList = useMemo(
@@ -1444,18 +1490,21 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
       const hadLocalOnlyMedia = rawMediaUrls.length > 0 && safeMediaUrls.length < rawMediaUrls.length;
       setSbPostsErrorBanner(null);
       void (async () => {
-        const profRes = await upsertSupabaseProfile({
-          id: resolvedAccountUid,
+        const profileHint = {
           username: isPiAuthed ? piSession.username : undefined,
           display_name: effectiveUser.displayName,
           role_title: effectiveUser.roleTitle,
           avatar_url: effectiveUser.avatarUrl,
           auth_provider: isPiAuthed ? 'pi_network' : 'google',
+        };
+        const profRes = await upsertSupabaseProfile({
+          id: resolvedAccountUid,
+          ...profileHint,
         });
         if (!profRes.ok && profRes.error) {
           console.warn('[SupabaseProfile] upsert error:', profRes.error);
         }
-        const postRes = await createSupabasePost({
+        const postPayload = {
           id: profileScopedPost.id,
           author_id: resolvedAccountUid,
           author_name: effectiveUser.displayName,
@@ -1463,11 +1512,22 @@ export const PopSocialProfilePage: React.FC<PopSocialProfilePageProps> = ({
           content: profileScopedPost.content || '',
           media_urls: safeMediaUrls.length > 0 ? safeMediaUrls : null,
           privacy: profileScopedPost.privacy || 'public',
-        });
+        };
+        const postRes = await createSupabasePost(postPayload);
         if (!postRes.ok && postRes.error) {
-          const detail = formatSupabaseError(postRes.error);
-          setSbPostsErrorBanner(`บันทึกบนเครื่องแล้ว แต่ส่งขึ้น Supabase ไม่สำเร็จ (${detail})`);
-          showNotice(`ส่งโพสต์ขึ้น Supabase ไม่สำเร็จ (${detail})`, 5500);
+          const profSuffix =
+            !profRes.ok && profRes.error ? ` | profile: ${formatSupabaseError(profRes.error)}` : '';
+          const detail = `${formatSupabaseError(postRes.error)}${profSuffix}`;
+          if (!isNonRetryableSupabaseError(postRes.error)) {
+            enqueuePendingSupabasePost(postPayload, profileHint, postRes.error);
+            setSbPostsErrorBanner(
+              `บันทึกบนเครื่องแล้ว และเข้าคิวรอซิงก์ Supabase อัตโนมัติ (${detail})`
+            );
+            showNotice(`เข้าคิวรอส่งโพสต์ขึ้น Supabase อัตโนมัติ (${detail})`, 5500);
+          } else {
+            setSbPostsErrorBanner(`บันทึกบนเครื่องแล้ว แต่ส่งขึ้น Supabase ไม่สำเร็จ (${detail})`);
+            showNotice(`ส่งโพสต์ขึ้น Supabase ไม่สำเร็จ (${detail})`, 5500);
+          }
           return;
         }
         setSbPostsErrorBanner(null);

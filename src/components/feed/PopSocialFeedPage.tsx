@@ -56,6 +56,11 @@ import type {
 } from '../../types/feed';
 import type { PopSocialRouteId, UserIdentity } from '../../types/popsocial';
 import type { ProfileTargetDescriptor } from '../profile/profileExtrasStorage';
+import {
+  enqueuePendingSupabasePost,
+  flushPendingSupabasePosts,
+  isNonRetryableSupabaseError,
+} from '../../utils/supabasePostOutbox';
 import { PopSocialMessenger } from '../messenger/PopSocialMessenger';
 import type { SharedFeedPostCard } from '../messenger/messengerTypes';
 import { PopLiveArena } from '../live/PopLiveArena';
@@ -77,7 +82,11 @@ import {
 } from '../community/pagesAndGroupsTypes';
 import { useAppLanguage } from '../../context/AppLanguageContext';
 import { useAiFeaturesEnabled } from '../../utils/aiPreferenceStore';
-import { getStoredPiSession, isAuthenticatedPiSession } from '../../utils/piIntegration';
+import {
+  getStoredPiSession,
+  isAuthenticatedPiSession,
+  subscribePiSession,
+} from '../../utils/piIntegration';
 import { openLoginModal } from '../EntryChoiceModal';
 import { auth } from '../../firebase';
 import {
@@ -1473,23 +1482,64 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
       const existingById = new Map(prev.map((p) => [p.id, p]));
       const additions: FeedPost[] = [];
       let changed = false;
+      const repairedById = new Map<string, FeedPost>();
+
       for (const row of safeRows) {
         const mapped = mapSupabasePostToFeedPost(row);
-        if (!existingById.has(mapped.id)) {
+        const existing = existingById.get(mapped.id);
+        if (!existing) {
           existingById.set(mapped.id, mapped);
           additions.push(mapped);
           changed = true;
+        } else {
+          // Repair missing media or hidden publishedToFeed flag if cloud has valid public/friends post
+          const existingHasUsableMedia = Boolean(
+            existing.media?.some((m) => typeof m.url === 'string' && m.url.trim().length > 0)
+          );
+          const mappedHasMedia = Boolean(mapped.media && mapped.media.length > 0);
+          const rowPrivacy = (row.privacy ?? 'public').trim().toLowerCase();
+          const shouldBeVisibleOnFeed =
+            rowPrivacy === 'public' || rowPrivacy === 'friends' || rowPrivacy === 'followers';
+          const needsMediaRepair = !existingHasUsableMedia && mappedHasMedia;
+          const needsVisibilityRepair = existing.publishedToFeed === false && shouldBeVisibleOnFeed;
+
+          if (needsMediaRepair || needsVisibilityRepair) {
+            repairedById.set(existing.id, {
+              ...existing,
+              ...(needsMediaRepair ? { media: mapped.media, mediaType: mapped.mediaType } : {}),
+              ...(needsVisibilityRepair ? { publishedToFeed: true } : {}),
+            });
+            changed = true;
+          }
         }
       }
       addedCount = additions.length;
       if (!changed) return prev;
-      return [...additions, ...prev].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+      const updatedExisting =
+        repairedById.size > 0 ? prev.map((p) => repairedById.get(p.id) ?? p) : prev;
+      return [...additions, ...updatedExisting].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
     });
     hydratePostAuthorProfiles(safeRows);
     return addedCount;
   };
 
+  const [piSessionUid, setPiSessionUid] = useState<string | null>(() => {
+    const s = getStoredPiSession();
+    return isAuthenticatedPiSession(s) && isRealAccountUid(s.uid) ? s.uid : null;
+  });
+
+  useEffect(() => {
+    return subscribePiSession((nextSession) => {
+      const nextUid =
+        isAuthenticatedPiSession(nextSession) && isRealAccountUid(nextSession.uid)
+          ? nextSession.uid
+          : null;
+      setPiSessionUid(nextUid);
+    });
+  }, []);
+
   const resolveActiveViewerUid = (): string | null => {
+    if (piSessionUid && isRealAccountUid(piSessionUid)) return piSessionUid;
     const piSess = getStoredPiSession();
     if (isAuthenticatedPiSession(piSess) && isRealAccountUid(piSess.uid)) return piSess.uid;
     if (auth.currentUser?.uid && isRealAccountUid(auth.currentUser.uid)) return auth.currentUser.uid;
@@ -1498,21 +1548,37 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
   };
 
   // Local-First Two-Stage Public-First Sync:
-  // Stage 1: ALWAYS fetch strictly `privacy = 'public'` posts first (respects Cache/Rate-limit for Guests & members).
+  // Stage 1: ALWAYS fetch public posts first (Cache-First for Guests; fresh network read on login/Pi session).
   // Stage 2: ONLY when signed in, load confirmed friendships & merge own/friends posts separately without overwriting local posts.
   useEffect(() => {
-    if (!isSupabaseConfigured()) return;
+    if (!isSupabaseConfigured()) {
+      setSbSyncErrorBanner(
+        'ยังไม่ได้ตั้งค่าตัวแปรเชื่อมต่อ Supabase (NOT_CONFIGURED: VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY)'
+      );
+      return;
+    }
     const piSess = getStoredPiSession();
-    const signedInNow = Boolean(isCloudSynced || isAuthenticatedPiSession(piSess));
+    const signedInNow = Boolean(isCloudSynced || piSessionUid || isAuthenticatedPiSession(piSess));
     const viewerUid = resolveActiveViewerUid();
     let cancelled = false;
-    void (async () => {
+
+    const runTwoStageSync = async (isResumeEvent = false) => {
+      // Flush any locally queued offline/transient Supabase post writes first (skips RLS/NOT_CONFIGURED)
+      const outboxRes = await flushPendingSupabasePosts(!isResumeEvent);
+      if (cancelled || !isMountedFeedRef.current) return;
+      if (outboxRes.lastError && isNonRetryableSupabaseError(outboxRes.lastError)) {
+        setSbSyncErrorBanner(
+          `คิวโพสต์ค้างส่งขึ้น Supabase ไม่สำเร็จ (${formatSupabaseError(outboxRes.lastError)})`
+        );
+      }
+
       const localBlocked = loadBlockedUserIds();
       const localNotInterested = loadNotInterestedPostIds();
 
-      // Stage 1: Strictly public posts first (Cache-First for Guest; fresh network read when signed in)
+      // Stage 1: Public posts first (Cache-First for Guest; bypass stale cache & login rate-limit when signed in)
       const publicRes = await fetchSupabasePublicDiscoveryPosts(25, {
-        forceRefresh: signedInNow,
+        forceRefresh: signedInNow && !isResumeEvent,
+        bypassRateLimit: signedInNow && !isResumeEvent,
         blockedIds: localBlocked,
         notInterestedIds: localNotInterested,
       });
@@ -1530,7 +1596,10 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
       if (!signedInNow || !viewerUid) return;
 
       // Stage 2: Confirmed friends/followers & own non-public posts fetched separately
-      const friendshipRes = await fetchSupabaseFriendships(viewerUid, { allowNetwork: true });
+      const friendshipRes = await fetchSupabaseFriendships(viewerUid, {
+        allowNetwork: true,
+        bypassRateLimit: !isResumeEvent,
+      });
       const friendIds = getAcceptedFriendIdsFromRows(friendshipRes.data, viewerUid);
       const cloudBlockedIds = getBlockedUserIdsFromRows(friendshipRes.data, viewerUid);
       const mergedBlocked = Array.from(new Set([...localBlocked, ...cloudBlockedIds]));
@@ -1543,7 +1612,8 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
 
       const scopedRes = await fetchSupabaseFriendAndOwnPosts(25, {
         allowNetwork: true,
-        forceRefresh: true,
+        forceRefresh: !isResumeEvent,
+        bypassRateLimit: !isResumeEvent,
         viewerUserId: viewerUid,
         friendIds,
         blockedIds: mergedBlocked,
@@ -1557,11 +1627,34 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
         console.warn('[SupabaseFeed] scoped friends/own fetch error:', scopedRes.error);
         setSbSyncErrorBanner(`โหลดโพสต์เพื่อน/ส่วนตัวบางส่วนไม่สำเร็จ (${detail})`);
       }
-    })();
+    };
+
+    void runTwoStageSync(false);
+
+    const handleVisibilityReturn = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void runTwoStageSync(true);
+      }
+    };
+    const handleOnlineRetry = () => {
+      void runTwoStageSync(false);
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityReturn);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleOnlineRetry);
+    }
     return () => {
       cancelled = true;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityReturn);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleOnlineRetry);
+      }
     };
-  }, [isCloudSynced, currentUserId]);
+  }, [isCloudSynced, currentUserId, piSessionUid]);
 
   const handleManualSupabaseRefresh = async () => {
     if (isSyncingSupabaseFeed) return;
@@ -1678,19 +1771,22 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
     const hadLocalOnlyMedia = rawMediaUrls.length > 0 && safeHttpsMedia.length < rawMediaUrls.length;
     setSbSyncErrorBanner(null);
     void (async () => {
-      // Ensure author profile row exists before inserting post (prevents FK errors on first post from Feed)
-      const profRes = await upsertSupabaseProfile({
-        id: realAuthorId,
+      const profileHint = {
         username: isPiAuthed ? piSession.username : undefined,
         display_name: effectiveUser.displayName,
         role_title: effectiveUser.roleTitle,
         avatar_url: effectiveUser.avatarUrl,
         auth_provider: isPiAuthed ? 'pi_network' : 'google',
+      };
+      // Ensure author profile row exists before inserting post (prevents FK errors on first post from Feed)
+      const profRes = await upsertSupabaseProfile({
+        id: realAuthorId,
+        ...profileHint,
       });
       if (!profRes.ok && profRes.error) {
         console.warn('[SupabaseProfile] feed upsert error:', profRes.error);
       }
-      const res = await createSupabasePost({
+      const postPayload = {
         id: published.id,
         author_id: realAuthorId,
         author_name: effectiveUser.displayName,
@@ -1698,12 +1794,23 @@ export const PopSocialFeedPage: React.FC<PopSocialFeedPageProps> = ({
         content: published.content || '',
         media_urls: safeHttpsMedia.length > 0 ? safeHttpsMedia : null,
         privacy: published.privacy || 'public',
-      });
+      };
+      const res = await createSupabasePost(postPayload);
       if (!isMountedFeedRef.current) return;
       if (!res.ok && res.error) {
-        const detail = formatSupabaseError(res.error);
-        setSbSyncErrorBanner(`บันทึกบนเครื่องแล้ว แต่ส่งขึ้น Supabase ไม่สำเร็จ (${detail})`);
-        showNotice(`ส่งโพสต์ขึ้น Supabase ไม่สำเร็จ (${detail})`, 5500);
+        const profSuffix =
+          !profRes.ok && profRes.error ? ` | profile: ${formatSupabaseError(profRes.error)}` : '';
+        const detail = `${formatSupabaseError(res.error)}${profSuffix}`;
+        if (!isNonRetryableSupabaseError(res.error)) {
+          enqueuePendingSupabasePost(postPayload, profileHint, res.error);
+          setSbSyncErrorBanner(
+            `บันทึกบนเครื่องแล้ว และเข้าคิวรอซิงก์ Supabase อัตโนมัติ (${detail})`
+          );
+          showNotice(`เข้าคิวรอส่งโพสต์ขึ้น Supabase อัตโนมัติ (${detail})`, 5500);
+        } else {
+          setSbSyncErrorBanner(`บันทึกบนเครื่องแล้ว แต่ส่งขึ้น Supabase ไม่สำเร็จ (${detail})`);
+          showNotice(`ส่งโพสต์ขึ้น Supabase ไม่สำเร็จ (${detail})`, 5500);
+        }
         return;
       }
       setSbSyncErrorBanner(null);
